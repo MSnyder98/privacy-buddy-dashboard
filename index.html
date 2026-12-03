@@ -67,6 +67,18 @@
   .dot.on { background: var(--ok); }
   .warn { color: var(--wary); font-size: 13px; }
   .err  { color: var(--alarm); font-size: 13px; }
+
+  /* The fox hunt's readout. Big enough to read at arm's length while waving the robot about,
+     which is the posture this screen is actually used in. */
+  .huntnum { font-size: 40px; font-weight: 800; line-height: 1.1; }
+  .huntnum small { font-size: 15px; font-weight: 600; color: var(--dim); }
+  .meter { height: 14px; border-radius: 999px; background: #22262b; overflow: hidden; margin: 8px 0; }
+  .meter i { display: block; height: 100%; background: var(--ok); width: 0; transition: width .2s linear; }
+  .meter.lost i { background: var(--dim); }
+  .huntrow { display: flex; gap: 18px; flex-wrap: wrap; align-items: baseline; }
+  .trend { font-weight: 700; }
+  .trend.warmer { color: var(--ok); }
+  .trend.colder { color: var(--wary); }
 </style>
 </head>
 <body>
@@ -106,6 +118,29 @@
 <div class="panel">
   <h2>Detected devices (<span id="devCount">0</span>)</h2>
   <div id="devWrap"><div class="sub">Connect and refresh to see what the robot can hear.</div></div>
+</div>
+
+<div class="panel">
+  <h2>Fox hunt</h2>
+  <div class="row">
+    <button id="btnHuntLoudest" class="ghost" disabled title="Hunts whatever the robot has heard loudest in the last 30 seconds.">Hunt the loudest</button>
+    <button id="btnHuntStop" class="ghost" disabled>Stop</button>
+    <button id="btnSound" class="ghost" disabled title="The robot's buzzer ticks in time with the sweep on its screen. It makes no sound at any other time.">Sound</button>
+  </div>
+  <div id="huntBody" style="margin-top:10px">
+    <div class="sub">
+      Pick a device in the list above, or hunt whatever is loudest. The robot's screen becomes a
+      sweeping scope with one contact, and both the sweep and the ticking speed up as the signal
+      gets stronger.
+    </div>
+  </div>
+  <div class="sub" style="margin-top:10px">
+    What this is and is not: the robot has one antenna, so it knows how <b>loud</b> a device is
+    and nothing about how far away or which way. A camera behind plasterboard two metres off
+    reads quieter than one across an open room. The way to use it is to walk, watch which way the
+    number moves, and turn round when it falls. If the robot stops hearing the device it says
+    <b>LOST</b> and goes silent rather than keeping up a comfortable tick.
+  </div>
 </div>
 
 <div class="panel">
@@ -189,6 +224,9 @@ function setConnected(on) {
   $('btnHistory').disabled = !on;
   $('btnHistoryAll').disabled = !on;
   $('btnSyncTime').disabled = !on;
+  $('btnHuntLoudest').disabled = !on;
+  $('btnSound').disabled = !on;
+  $('btnHuntStop').disabled = !on || !huntTarget;
   // The CSV button stays usable after a disconnect: the rows are already here, and losing the
   // link is no reason to make the owner fetch them again to save what they are looking at.
   if (!on && histRows.length === 0) $('btnCsv').disabled = true;
@@ -214,6 +252,21 @@ const STAT_FIELDS = [
 
 function renderStatus(s) {
   if (s && 'cat' in s) renderCategories(s.cat);
+
+  // The status is also how this page finds out about a hunt it did not start, and about one that
+  // ended on the robot's own terms -- it times out after ten minutes and gives up after a minute
+  // of silence, neither of which this page can predict.
+  if (s && 'snd' in s && !!s.snd !== soundOn) { soundOn = !!s.snd; renderSound(); }
+  if (s && 'hunt' in s) {
+    if (!s.hunt && huntTarget) {
+      onHuntEnd({ why: 'ended on the robot' });
+    } else if (s.hunt && !huntTarget) {
+      $('btnHuntStop').disabled = !chCmd;
+      huntIdle('A hunt is running on the robot, started from somewhere other than this page. ' +
+               'Stop will end it.');
+    }
+  }
+
   const wrap = $('stats');
   wrap.innerHTML = '';
   for (const [key, label] of STAT_FIELDS) {
@@ -291,6 +344,13 @@ function onEvent(e) {
       log('missed ' + (m.seq - lastSeq - 1) + ' event(s)', 'warn');
     }
     lastSeq = m.seq;
+    // A hunt reading, three a second. Not logged: it would bury everything else in the event
+    // list within a minute, and it is already on screen in the hunt panel.
+    if (m.ev === 'hunt') {
+      huntLive = m;
+      if (huntTarget) renderHunt();
+      return;
+    }
     if (m.ev === 'react') {
       log('<span class="pill ' + m.lvl + '">' + m.lvl + '</span> ' +
           m.t + ' <span style="color:var(--dim)">' + m.c + ', ' + m.r + ' dBm</span>');
@@ -302,6 +362,8 @@ function onEvent(e) {
 
   if ('id' in m) {
     if (m.face) log('face set to ' + m.face);
+    if (m.ev === 'hunt_start') onHuntStart(m);
+    if (m.ev === 'hunt_end')   onHuntEnd(m);
     if ('up' in m) renderStatus(m);
     settle(m.id, 'resolve', m);
   }
@@ -360,7 +422,8 @@ function renderDevices(rows) {
 
   const t = document.createElement('table');
   t.innerHTML = '<thead><tr><th>Type</th><th>Conf</th><th>Name</th>' +
-                '<th class="num">dBm</th><th class="num">Hits</th><th>Address</th></tr></thead>';
+                '<th class="num">dBm</th><th class="num">Hits</th><th>Address</th>' +
+                '<th></th></tr></thead>';
   const tb = document.createElement('tbody');
   for (const d of rows) {
     const tr = document.createElement('tr');
@@ -379,11 +442,177 @@ function renderDevices(rows) {
       td.textContent = text;          // textContent, never innerHTML: this is device-supplied
       tr.append(td);
     });
+    // One tap to hunt this row. The address goes back to the robot exactly as it came, and the
+    // robot looks it up again rather than trusting it -- by the time a thumb arrives the device
+    // may have gone quiet and been dropped from the table.
+    const tdHunt = document.createElement('td');
+    const bHunt  = document.createElement('button');
+    bHunt.className = 'ghost';
+    bHunt.textContent = 'Hunt';
+    bHunt.disabled = !chCmd;
+    bHunt.addEventListener('click', () => startHunt({ a: d.a, b: d.b }));
+    tdHunt.append(bHunt);
+    tr.append(tdHunt);
     tb.append(tr);
   }
   t.append(tb);
   wrap.innerHTML = '';
   wrap.append(t);
+}
+
+// ---- the fox hunt ---------------------------------------------------------------------------
+
+// The identity of what is being hunted, from the one-off reply to start_hunt, and the latest
+// reading, from the ticks. Kept apart because that is how they arrive: the robot sends the name
+// and category once and then three lines of numbers a second, rather than repeating itself.
+let huntTarget = null;
+let huntLive   = null;
+let soundOn    = true;
+
+function renderSound() {
+  $('btnSound').textContent = 'Sound: ' + (soundOn ? 'on' : 'muted');
+}
+
+async function startHunt(extra) {
+  try {
+    await send('start_hunt', extra);
+  } catch (err) {
+    log('start_hunt: ' + err.message, 'err');
+  }
+}
+
+async function stopHunt() {
+  try { await send('stop_hunt'); } catch (err) { log('stop_hunt: ' + err.message, 'err'); }
+}
+
+async function toggleSound() {
+  try {
+    const r = await send('set_sound', { on: soundOn ? 0 : 1 });
+    soundOn = !!r.snd;
+    renderSound();
+    log('hunt sound ' + (soundOn ? 'on' : 'muted'));
+  } catch (err) {
+    log('set_sound: ' + err.message, 'err');
+  }
+}
+
+function onHuntStart(m) {
+  huntTarget = m;
+  huntLive   = null;
+  if ('snd' in m) { soundOn = !!m.snd; renderSound(); }
+  log('hunting ' + m.t + (m.n ? ' "' + m.n + '"' : '') + ' at ' + m.a);
+  renderHunt();
+}
+
+function onHuntEnd(m) {
+  if (huntTarget) log('hunt ended: ' + (m.why || 'stopped'));
+  huntTarget = null;
+  huntLive   = null;
+  renderHunt();
+}
+
+function huntIdle(msg) {
+  const d = document.createElement('div');
+  d.className = 'sub';
+  d.textContent = msg;
+  const body = $('huntBody');
+  body.innerHTML = '';
+  body.append(d);
+}
+
+function renderHunt() {
+  const body = $('huntBody');
+  $('btnHuntStop').disabled = !chCmd || !huntTarget;
+
+  if (!huntTarget) {
+    huntIdle('Pick a device in the list above, or hunt whatever is loudest. The robot’s ' +
+             'screen becomes a sweeping scope with one contact, and both the sweep and the ' +
+             'ticking speed up as the signal gets stronger.');
+    return;
+  }
+
+  const v    = huntLive;
+  const lost = v ? (v.st === 1 || v.hd === 0) : true;
+  const s    = (v && !lost) ? v.s : 0;
+
+  body.innerHTML = '';
+
+  // Who. The name is device-supplied text, so it goes in through textContent like every other
+  // field the robot forwards.
+  const who = document.createElement('div');
+  who.className = 'sub';
+  who.textContent = huntTarget.t + (huntTarget.n ? ' — "' + huntTarget.n + '"' : '') +
+                    ' — ' + huntTarget.a +
+                    (huntTarget.b === 1 ? ' (Wi-Fi ch ' + huntTarget.ch + ')' : ' (BLE)');
+  body.append(who);
+
+  const num = document.createElement('div');
+  num.className = 'huntnum';
+  if (lost) {
+    num.innerHTML = '<span class="err" style="font-size:40px;font-weight:800">LOST</span>';
+  } else {
+    num.textContent = v.r + ' ';
+    const small = document.createElement('small');
+    small.textContent = 'dBm · ' + s + '%';
+    num.append(small);
+  }
+  body.append(num);
+
+  const meter = document.createElement('div');
+  meter.className = 'meter' + (lost ? ' lost' : '');
+  const fill = document.createElement('i');
+  fill.style.width = s + '%';
+  meter.append(fill);
+  body.append(meter);
+
+  const row = document.createElement('div');
+  row.className = 'huntrow';
+
+  if (!lost) {
+    const tr = document.createElement('div');
+    tr.className = 'trend ' + v.tr;
+    tr.textContent = v.tr === 'warmer' ? 'getting warmer'
+                   : v.tr === 'colder' ? 'getting colder' : 'holding steady';
+    row.append(tr);
+  }
+
+  const bits = [];
+  if (v) {
+    // The two numbers that say whether to believe the rest: how long since the robot actually
+    // heard anything, and how many frames it has heard at all.
+    bits.push('last heard ' + (v.q < 1000 ? 'just now' : Math.round(v.q / 1000) + 's ago'));
+    bits.push('tick every ' + (v.tk / 1000).toFixed(2) + 's');
+    bits.push(v.n + ' frame' + (v.n === 1 ? '' : 's') + ' heard');
+    // How often this particular device gets heard, and what the robot has therefore decided
+    // silence has to last to mean anything. Shown because it explains why one device's readout
+    // updates smoothly and another's arrives in lumps.
+    if ('gap' in v && v.n >= 2) {
+      bits.push('speaks every ~' + (v.gap / 1000).toFixed(1) + 's');
+      bits.push('LOST after ' + Math.round(v.sa / 1000) + 's of silence');
+    }
+    bits.push('hunting for ' + fmtUptime(v.el));
+    if (!soundOn) bits.push('sound muted');
+  } else {
+    bits.push('waiting for the first reading');
+  }
+  for (const b of bits) {
+    const d = document.createElement('div');
+    d.className = 'sub';
+    d.textContent = b;
+    row.append(d);
+  }
+  body.append(row);
+
+  if (lost && v) {
+    const w = document.createElement('div');
+    w.className = 'err';
+    w.style.marginTop = '6px';
+    w.textContent = v.hd === 0
+      ? 'The robot has not heard this device at all since the hunt started.'
+      : 'Nothing heard for ' + Math.round(v.q / 1000) + 's. It may have stopped advertising, ' +
+        'or you may have walked out of range of it.';
+    body.append(w);
+  }
 }
 
 // ---- history --------------------------------------------------------------------------------
@@ -607,6 +836,11 @@ function onDisconnected() {
   for (const [id, p] of pending) { clearTimeout(p.timer); p.reject(new Error('disconnected')); }
   pending.clear();
   bulk = null;
+  // The robot ends a hunt when the phone goes away (SPEC.md §5), so the page agrees rather than
+  // leaving a live-looking readout that stopped updating.
+  huntTarget = null;
+  huntLive   = null;
+  renderHunt();
   // Sequence numbers keep counting on the robot, so forget ours and let the next event reset it
   // rather than reporting a gap that is really just the time we were away.
   lastSeq = 0;
@@ -682,6 +916,9 @@ $('btnHistoryAll').addEventListener('click', async () => {
   catch (err) { log('history failed: ' + err.message, 'err'); }
 });
 $('btnCsv').addEventListener('click', downloadCsv);
+$('btnHuntLoudest').addEventListener('click', () => startHunt({ l: 1 }));
+$('btnHuntStop').addEventListener('click', stopHunt);
+$('btnSound').addEventListener('click', toggleSound);
 
 // The phone is the only clock this robot has: SPEC.md section 9 puts the RTC behind a check
 // against Waveshare's own examples, and until that is done an entry's timestamp is seconds since
@@ -696,6 +933,8 @@ $('btnSyncTime').addEventListener('click', async () => {
     log('sync_time failed: ' + err.message, 'err');
   }
 });
+
+renderSound();
 
 if (!navigator.bluetooth) {
   $('support').textContent =
