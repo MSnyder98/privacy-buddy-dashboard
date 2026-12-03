@@ -170,6 +170,25 @@
 </div>
 
 <div class="panel">
+  <h2>Network map (<span id="netCount">0</span>)</h2>
+  <div class="row">
+    <button id="btnStations" class="ghost" disabled>Load the map</button>
+    <button id="btnPark" class="ghost" disabled title="Stops hopping and sits on one channel. A sweep gives any one channel about a second in thirteen, which is enough for beacons and almost never enough to catch a device's traffic.">Park on a channel</button>
+  </div>
+  <div id="netWrap" style="margin-top:10px">
+    <div class="sub">Which devices are talking to which Wi-Fi network, read from frame headers.
+    Nothing is sent to find this out.</div>
+  </div>
+  <div class="sub" style="margin-top:10px">
+    <b>What limits this.</b> The robot's radio is 2.4 GHz only. Most modern phones and laptops sit
+    on 5 GHz, where it cannot hear them at all — so a network can show here with nothing under it
+    while its users are perfectly busy on the other band. Devices also change their addresses to
+    avoid being followed, so one phone can appear as several, which is marked <i>random</i>.
+    Addresses here are never written to the robot's history or to any export.
+  </div>
+</div>
+
+<div class="panel">
   <h2>Fox hunt</h2>
   <div class="row">
     <button id="btnHuntLoudest" class="ghost" disabled title="Hunts whatever the robot has heard loudest in the last 30 seconds.">Hunt the loudest</button>
@@ -276,6 +295,8 @@ function setConnected(on) {
   $('btnHuntLoudest').disabled = !on;
   $('btnSound').disabled = !on;
   $('btnHuntStop').disabled = !on || !huntTarget;
+  $('btnStations').disabled = !on;
+  $('btnPark').disabled = !on;
   // The CSV button stays usable after a disconnect: the rows are already here, and losing the
   // link is no reason to make the owner fetch them again to save what they are looking at.
   if (!on && histRows.length === 0) $('btnCsv').disabled = true;
@@ -428,14 +449,16 @@ function onBulk(e) {
   // Both bulk replies are reassembled identically; only what happens at the end differs. The
   // `kind` is carried through so a history reply arriving while a device list is in flight cannot
   // have its rows appended to the wrong list.
-  if ((m.bulk === 'devices' || m.bulk === 'history') && !m.end) {
-    bulk = { kind: m.bulk, total: m.total, held: m.held, rows: [], chunks: 0 };
+  const KINDS = ['devices', 'history', 'stations'];
+  if (KINDS.indexOf(m.bulk) >= 0 && !m.end) {
+    bulk = { kind: m.bulk, total: m.total, held: m.held, rows: [], chunks: 0, head: m };
     return;
   }
 
-  if ((m.bulk === 'devices' || m.bulk === 'history') && m.end) {
+  if (KINDS.indexOf(m.bulk) >= 0 && m.end) {
     if (!bulk || bulk.kind !== m.bulk) return;
-    const what = m.bulk === 'history' ? 'history' : 'device list';
+    const what = m.bulk === 'history' ? 'history'
+               : m.bulk === 'stations' ? 'network map' : 'device list';
     if (bulk.chunks !== m.chunks) {
       log(what + ' incomplete: got ' + bulk.chunks + ' of ' + m.chunks + ' chunks', 'warn');
     }
@@ -445,8 +468,9 @@ function onBulk(e) {
     // like the whole one.
     if (m.lost) log(m.lost + ' chunk(s) never left the robot -- ' + what + ' is incomplete', 'err');
     const rows = bulk.rows;
-    if (m.bulk === 'history') { histHeld = bulk.held || 0; renderHistory(rows); }
-    else                      { renderDevices(rows); }
+    if (m.bulk === 'history')       { histHeld = bulk.held || 0; renderHistory(rows); }
+    else if (m.bulk === 'stations') { renderStations(rows, bulk.head); }
+    else                            { renderDevices(rows); }
     settle(m.id, 'resolve', rows);
     bulk = null;
     return;
@@ -673,6 +697,146 @@ function section(title, list, open, note) {
     body.append(more);
   }
   d.append(body);
+  return d;
+}
+
+// ---- the network map ------------------------------------------------------------------------
+
+// Which devices are talking to which network, read out of frame headers. See
+// firmware/.../src/detect/assoc.h for what this collects and the decision behind collecting it.
+//
+// An empty map has three quite different causes and the panel distinguishes all of them, because
+// "nothing here" is the least useful thing a privacy tool can say:
+//
+//   - the feature could not get memory, so it is switched off (`ready` 0);
+//   - the radio heard plenty of networks and no client traffic at all, which is what happens when
+//     everyone around is on 5 GHz and this 2.4 GHz radio cannot follow them (`data` ~ 0);
+//   - it genuinely is quiet.
+function renderStations(rows, head) {
+  const wrap = $('netWrap');
+  wrap.innerHTML = '';
+  const aps  = rows.filter((r) => r.k === 'ap');
+  const stas = rows.filter((r) => r.k === 'st');
+  $('netCount').textContent = stas.length;
+
+  const note = document.createElement('div');
+  note.className = 'devhead';
+  if (head && head.ready === 0) {
+    note.textContent = 'The map is switched off: the robot could not get memory for it.';
+    wrap.append(note);
+    return;
+  }
+
+  const data = head ? (head.data || 0) : 0;
+  const mgmt = head ? (head.mgmt || 0) : 0;
+  const parked = head && head.ch ? head.ch : 0;
+
+  note.textContent = stas.length
+    ? stas.length + ' device' + (stas.length === 1 ? '' : 's') + ' on ' +
+      new Set(stas.map((s) => s.b)).size + ' of the ' + aps.length + ' networks in range'
+    : aps.length + ' network' + (aps.length === 1 ? '' : 's') + ' in range, nothing heard on them';
+  wrap.append(note);
+
+  // The honest explanation of an empty map, with the numbers that justify it rather than a shrug.
+  if (!stas.length) {
+    const why = document.createElement('div');
+    why.className = 'warn';
+    why.style.margin = '6px 0 10px';
+    why.textContent = (data < 20 && mgmt > 500)
+      ? 'The robot heard ' + mgmt.toLocaleString() + ' network beacons and only ' + data +
+        ' frames from devices. That is what 5 GHz looks like from a 2.4 GHz radio: the networks ' +
+        'announce themselves on both bands, their users are up on the band this robot cannot hear.'
+      : 'Nothing has been heard talking yet. ' +
+        (parked ? 'Parked on channel ' + parked + '.'
+                : 'The robot is hopping 13 channels, so it catches any one device about a second ' +
+                  'in thirteen — parking on a channel is what makes this fill up.');
+    wrap.append(why);
+  }
+
+  // Group the stations under their access point. Networks with nobody on them come last and
+  // folded, because a column of empty names is the bulk of this list in most places.
+  const byBssid = new Map();
+  for (const a of aps) byBssid.set(a.a, { ap: a, list: [] });
+  for (const s of stas) {
+    if (!byBssid.has(s.b)) byBssid.set(s.b, { ap: null, list: [] });
+    byBssid.get(s.b).list.push(s);
+  }
+
+  const busy  = [...byBssid.values()].filter((g) => g.list.length)
+                  .sort((a, b) => b.list.length - a.list.length);
+  const quiet = [...byBssid.values()].filter((g) => !g.list.length)
+                  .sort((a, b) => (b.ap ? b.ap.r : -127) - (a.ap ? a.ap.r : -127));
+
+  for (const g of busy) wrap.append(netGroup(g, true));
+  if (quiet.length) {
+    const box = document.createElement('div');
+    box.className = 'groups';
+    const d = document.createElement('details');
+    d.className = 'grp';
+    const s = document.createElement('summary');
+    const b = document.createElement('b');
+    b.textContent = 'Networks with nothing heard on them';
+    s.append(b);
+    const n = document.createElement('span');
+    n.className = 'n';
+    n.textContent = String(quiet.length);
+    s.append(n);
+    d.append(s);
+    for (const g of quiet) d.append(netGroup(g, false));
+    box.append(d);
+    wrap.append(box);
+  }
+}
+
+function netGroup(g, open) {
+  const name = g.ap && g.ap.n ? g.ap.n : (g.ap ? '(hidden network)' : '(never heard it beacon)');
+  const d = document.createElement('details');
+  d.className = 'grp';
+  d.open = !!open;
+
+  const s = document.createElement('summary');
+  const b = document.createElement('b');
+  b.textContent = name;                       // textContent: an SSID is attacker-chosen text
+  s.append(b);
+  const n = document.createElement('span');
+  n.className = 'n';
+  const bits = [g.ap ? g.ap.a : '?'];
+  if (g.ap) bits.push('ch ' + g.ap.ch, g.ap.r + ' dBm');
+  bits.push(g.list.length + (g.list.length === 1 ? ' device' : ' devices'));
+  n.textContent = bits.join('  ·  ');
+  s.append(n);
+  d.append(s);
+
+  for (const st of g.list.sort((x, y) => y.r - x.r)) {
+    const el = document.createElement('div');
+    el.className = 'dev';
+    const left = document.createElement('div');
+    const l1 = document.createElement('div');
+    l1.className = 'l1 mono';
+    l1.textContent = st.a;
+    left.append(l1);
+    const l2 = document.createElement('div');
+    l2.className = 'l2';
+    const info = [st.h + (st.h === 1 ? ' frame' : ' frames')];
+    if (st.rnd) info.push('random address');
+    if (st.mv)  info.push('changed network ' + st.mv + '×');
+    l2.textContent = info.join('  ·  ');
+    left.append(l2);
+    el.append(left);
+
+    const r = document.createElement('div');
+    r.className = 'devr ' + (st.r >= -65 ? 'near' : st.r < -85 ? 'far' : '');
+    r.textContent = st.r + ' dBm';
+    el.append(r);
+
+    const bHunt = document.createElement('button');
+    bHunt.className = 'ghost';
+    bHunt.textContent = 'Hunt';
+    bHunt.disabled = !chCmd;
+    bHunt.addEventListener('click', () => startHunt({ a: st.a, b: 1 }));
+    el.append(bHunt);
+    d.append(el);
+  }
   return d;
 }
 
@@ -1135,6 +1299,27 @@ function setDevFilter(all) {
 }
 $('chipWorth').addEventListener('click', () => setDevFilter(false));
 $('chipAll').addEventListener('click', () => setDevFilter(true));
+
+// The network map. Loading it is a bulk fetch like the device list; parking cycles the sniffer
+// through the three non-overlapping channels and back to hopping, which is the only thing that
+// makes the map fill in practice.
+$('btnStations').addEventListener('click', async () => {
+  try { await send('get_stations'); }
+  catch (err) { log('network map failed: ' + err.message, 'err'); }
+});
+
+let parkCh = 0;
+$('btnPark').addEventListener('click', async () => {
+  const next = parkCh === 0 ? 1 : parkCh === 1 ? 6 : parkCh === 6 ? 11 : 0;
+  try {
+    const r = await send('set_channel', { ch: next });
+    parkCh = (r && typeof r.ch === 'number') ? r.ch : next;
+    $('btnPark').textContent = parkCh ? 'Parked on ' + parkCh : 'Park on a channel';
+    log(parkCh ? 'parked on channel ' + parkCh + ' — deaf to the other twelve'
+               : 'hopping all 13 channels again', 'warn');
+    await send('get_stations');
+  } catch (err) { log('set_channel failed: ' + err.message, 'err'); }
+});
 
 $('btnConnect').addEventListener('click', () => connect(false));
 $('btnConnectAny').addEventListener('click', () => connect(true));
