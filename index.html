@@ -504,10 +504,12 @@ if (!navigator.bluetooth) {
     'This browser has no Web Bluetooth. On iPhone use Bluefy; Safari and Chrome for iOS will not work. ' +
     'On desktop use Chrome or Edge, served over HTTPS or from localhost.';
   $('btnConnect').disabled = true;
+  $('btnConnectAny').disabled = true;
 } else if (!window.isSecureContext) {
   $('support').textContent =
     'Not a secure context, so Web Bluetooth is blocked. Serve this page over HTTPS or from localhost.';
   $('btnConnect').disabled = true;
+  $('btnConnectAny').disabled = true;
 }
 
 renderStatus({});
