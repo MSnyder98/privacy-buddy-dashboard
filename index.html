@@ -98,14 +98,31 @@
   <h2>Categories — what the robot reacts to</h2>
   <div class="row" id="cats"></div>
   <div class="sub" style="margin-top:10px">
-    Switching one off keeps it in the device list but stops it pulling faces. Not saved yet:
-    these reset when the robot reboots (storage is milestone 9).
+    Switching one off keeps it in the device list but stops it pulling faces. Saved on the robot,
+    so it survives a reboot and a flat battery.
   </div>
 </div>
 
 <div class="panel">
   <h2>Detected devices (<span id="devCount">0</span>)</h2>
   <div id="devWrap"><div class="sub">Connect and refresh to see what the robot can hear.</div></div>
+</div>
+
+<div class="panel">
+  <h2>History (<span id="histCount">0</span>)</h2>
+  <div class="row">
+    <button id="btnHistory" class="ghost" disabled>Load history</button>
+    <button id="btnHistoryAll" class="ghost" disabled title="Fetches every record the robot still holds, in pages. Over Bluetooth this takes a while.">Load all</button>
+    <button id="btnCsv" class="ghost" disabled>Download CSV</button>
+    <button id="btnSyncTime" class="ghost" disabled title="Tells the robot what time it is. Until you do, its history is stamped with seconds since it was switched on.">Set the robot's clock</button>
+  </div>
+  <div id="histWrap"><div class="sub">The robot keeps its own record, whether or not a phone is listening.</div></div>
+  <div class="sub" style="margin-top:10px">
+    Addresses here are masked to the vendor prefix on purpose: the history can be exported and
+    forwarded, so the three bytes that identify one specific device are never written to it. The
+    <b>tag</b> column is how you tell two devices of the same model apart, and how you spot one
+    you have seen before — it is a hash that only this robot can reverse.
+  </div>
 </div>
 
 <div class="panel">
@@ -169,6 +186,12 @@ function setConnected(on) {
   $('btnConnectAny').disabled = on;
   $('btnDisconnect').disabled = !on;
   $('btnRefresh').disabled = !on;
+  $('btnHistory').disabled = !on;
+  $('btnHistoryAll').disabled = !on;
+  $('btnSyncTime').disabled = !on;
+  // The CSV button stays usable after a disconnect: the rows are already here, and losing the
+  // link is no reason to make the owner fetch them again to save what they are looking at.
+  if (!on && histRows.length === 0) $('btnCsv').disabled = true;
   document.querySelectorAll('#faces button, #cats button').forEach(b => b.disabled = !on);
 }
 
@@ -289,20 +312,29 @@ function onBulk(e) {
   try { m = JSON.parse(dec.decode(e.target.value)); }
   catch (err) { log('unparseable bulk chunk', 'err'); return; }
 
-  if (m.bulk === 'devices' && !m.end) { bulk = { total: m.total, rows: [], chunks: 0 }; return; }
+  // Both bulk replies are reassembled identically; only what happens at the end differs. The
+  // `kind` is carried through so a history reply arriving while a device list is in flight cannot
+  // have its rows appended to the wrong list.
+  if ((m.bulk === 'devices' || m.bulk === 'history') && !m.end) {
+    bulk = { kind: m.bulk, total: m.total, held: m.held, rows: [], chunks: 0 };
+    return;
+  }
 
-  if (m.bulk === 'devices' && m.end) {
-    if (!bulk) return;
+  if ((m.bulk === 'devices' || m.bulk === 'history') && m.end) {
+    if (!bulk || bulk.kind !== m.bulk) return;
+    const what = m.bulk === 'history' ? 'history' : 'device list';
     if (bulk.chunks !== m.chunks) {
-      log('device list incomplete: got ' + bulk.chunks + ' of ' + m.chunks + ' chunks', 'warn');
+      log(what + ' incomplete: got ' + bulk.chunks + ' of ' + m.chunks + ' chunks', 'warn');
     }
-    if (m.skipped) log(m.skipped + ' device(s) skipped by the robot', 'warn');
+    if (m.skipped) log(m.skipped + ' row(s) skipped by the robot', 'warn');
     // The robot could not hand some chunks to the Bluetooth stack even after waiting for a
     // buffer. The list below is therefore short, and silence here would make a partial list look
     // like the whole one.
-    if (m.lost) log(m.lost + ' chunk(s) never left the robot -- list is incomplete', 'err');
-    renderDevices(bulk.rows);
-    settle(m.id, 'resolve', bulk.rows);
+    if (m.lost) log(m.lost + ' chunk(s) never left the robot -- ' + what + ' is incomplete', 'err');
+    const rows = bulk.rows;
+    if (m.bulk === 'history') { histHeld = bulk.held || 0; renderHistory(rows); }
+    else                      { renderDevices(rows); }
+    settle(m.id, 'resolve', rows);
     bulk = null;
     return;
   }
@@ -352,6 +384,146 @@ function renderDevices(rows) {
   t.append(tb);
   wrap.innerHTML = '';
   wrap.append(t);
+}
+
+// ---- history --------------------------------------------------------------------------------
+
+// The rows the robot last sent, newest first, kept so the CSV is exactly what is on screen rather
+// than a second fetch that might differ.
+let histRows = [];
+let histHeld = 0;
+
+// The robot sends `t` as either a Unix second or a count of seconds since it was switched on, and
+// `cv` says which. Rendering them the same way would be the one real lie this page could tell:
+// an entry from before the clock was set has no date, and inventing one would make the history
+// look more certain than it is.
+function histWhen(r) {
+  if (r.cv) return new Date(r.t * 1000).toLocaleString();
+  const h = Math.floor(r.t / 3600), m = Math.floor((r.t % 3600) / 60), s = r.t % 60;
+  const since = h ? h + 'h ' + String(m).padStart(2, '0') + 'm'
+                  : (m ? m + 'm ' + String(s).padStart(2, '0') + 's' : s + 's');
+  return since + ' after boot';
+}
+
+function renderHistory(rows) {
+  histRows = rows;
+  $('histCount').textContent = histHeld ? (rows.length + ' of ' + histHeld) : rows.length;
+  $('btnCsv').disabled = rows.length === 0;
+
+  const wrap = $('histWrap');
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="sub">Nothing recorded yet.</div>';
+    return;
+  }
+
+  const t = document.createElement('table');
+  t.innerHTML = '<thead><tr><th>When</th><th>What</th><th>Category</th><th>Conf</th>' +
+                '<th>Name</th><th class="num">dBm</th><th>Address</th><th>Tag</th></tr></thead>';
+  const tb = document.createElement('tbody');
+  for (const r of rows) {
+    const tr = document.createElement('tr');
+    // A reaction says which face it pulled; everything else just says what it was.
+    const what = r.k === 'REACT' ? (r.l || 'REACT') : r.k;
+    const cells = [
+      histWhen(r),
+      what,
+      r.k === 'BOOT' || r.k === 'CLOCK' ? '—' : r.ty,
+      r.k === 'BOOT' || r.k === 'CLOCK' ? '—' : r.c,
+      r.n || '—',
+      r.k === 'BOOT' || r.k === 'CLOCK' ? '—' : String(r.r),
+      r.k === 'BOOT' || r.k === 'CLOCK' ? '—' : r.a + (r.b === 1 ? ' (ch ' + r.ch + ')' : ''),
+      r.k === 'BOOT' || r.k === 'CLOCK' ? '—' : r.g
+    ];
+    cells.forEach((text, i) => {
+      const td = document.createElement('td');
+      if (i === 5) td.className = 'num';
+      if (i === 6 || i === 7) td.className = 'mono';
+      td.textContent = text;            // textContent, never innerHTML: device-supplied text
+      tr.append(td);
+    });
+    if (what === 'ALARM' || what === 'WARY') {
+      const pill = document.createElement('span');
+      pill.className = 'pill ' + what;
+      pill.textContent = what;
+      tr.children[1].textContent = '';
+      tr.children[1].append(pill);
+    }
+    tb.append(tr);
+  }
+  t.append(tb);
+  wrap.innerHTML = '';
+  wrap.append(t);
+}
+
+// Pages through the whole history. One request per 200 records because a BLE notification carries
+// a couple of hundred bytes and 2000 records is ~380 KB: asking for all of it in one reply would
+// hold the link for minutes with no way to tell progress from a hang.
+async function loadHistory(all) {
+  const PAGE = 200;
+  let rows = [], from = 0;
+  for (;;) {
+    const got = await send('get_history', { n: PAGE, from: from });
+    if (!Array.isArray(got) || got.length === 0) break;
+    rows = rows.concat(got);
+    from += got.length;
+    if (!all) break;
+    if (histHeld && from >= histHeld) break;
+    if (got.length < PAGE) break;
+    log('history: ' + rows.length + ' of ' + histHeld + '…');
+  }
+  renderHistory(rows);
+  log('history: ' + rows.length + ' record(s)');
+}
+
+// Built here rather than on the robot: the rows have already crossed the link, and spending the
+// robot's flash and airtime on string formatting it cannot check would be the wrong trade.
+function historyCsv(rows) {
+  const head = ['event_id', 'when', 'clock', 'kind', 'level', 'category', 'confidence',
+                'evidence', 'band', 'address', 'tag', 'name', 'rssi', 'channel', 'hits'];
+  // An SSID is text a stranger chose. A name of `=cmd|…` is a formula to Excel, and a leading
+  // quote is the standard defence; commas and quotes inside it would otherwise shift every later
+  // column of the owner's spreadsheet.
+  const cell = (v) => {
+    let s = v === undefined || v === null ? '' : String(v);
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    return '"' + s.replace(/"/g, '""') + '"';
+  };
+  const lines = [head.join(',')];
+  for (const r of rows) {
+    lines.push([
+      r.i,
+      r.cv ? new Date(r.t * 1000).toISOString() : r.t,
+      r.cv ? 'utc' : 'uptime',
+      r.k,
+      r.l || '',
+      r.ty,
+      r.c,
+      r.e,
+      r.b === 1 ? 'wifi' : 'ble',
+      r.a,
+      r.g,
+      r.n || '',
+      r.r,
+      r.ch,
+      r.h
+    ].map(cell).join(','));
+  }
+  return lines.join('\r\n') + '\r\n';
+}
+
+function downloadCsv() {
+  if (!histRows.length) return;
+  // ﻿ so that a spreadsheet opening this as UTF-8 does not mangle a non-ASCII SSID.
+  const blob = new Blob(['﻿' + historyCsv(histRows)], { type: 'text/csv;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'privacy-buddy-history-' + new Date().toISOString().slice(0, 19)
+                                            .replace(/[:T]/g, '-') + '.csv';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  log('CSV saved: ' + histRows.length + ' record(s)');
 }
 
 // ---- connect / disconnect -------------------------------------------------------------------
@@ -498,6 +670,32 @@ $('btnConnect').addEventListener('click', () => connect(false));
 $('btnConnectAny').addEventListener('click', () => connect(true));
 $('btnRefresh').addEventListener('click', refresh);
 $('btnDisconnect').addEventListener('click', () => { if (dev && dev.gatt.connected) dev.gatt.disconnect(); });
+
+// Same wrapping reason as the Connect buttons: a click Event is truthy, so passing loadHistory
+// straight in would make "Load history" behave as "Load all".
+$('btnHistory').addEventListener('click', async () => {
+  try { await loadHistory(false); }
+  catch (err) { log('history failed: ' + err.message, 'err'); }
+});
+$('btnHistoryAll').addEventListener('click', async () => {
+  try { await loadHistory(true); }
+  catch (err) { log('history failed: ' + err.message, 'err'); }
+});
+$('btnCsv').addEventListener('click', downloadCsv);
+
+// The phone is the only clock this robot has: SPEC.md section 9 puts the RTC behind a check
+// against Waveshare's own examples, and until that is done an entry's timestamp is seconds since
+// the robot was switched on. Sending the time is a deliberate button rather than something that
+// happens on connect, because it writes a marker into the history and the owner should be the one
+// who decides when that line is drawn.
+$('btnSyncTime').addEventListener('click', async () => {
+  try {
+    const r = await send('sync_time', { t: Math.floor(Date.now() / 1000) });
+    log("robot's clock set to " + (r && r.iso ? r.iso : 'now'));
+  } catch (err) {
+    log('sync_time failed: ' + err.message, 'err');
+  }
+});
 
 if (!navigator.bluetooth) {
   $('support').textContent =
