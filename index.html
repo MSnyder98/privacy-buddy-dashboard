@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Privacy Buddy</title>
+<!--
+  Privacy Buddy dashboard -- SPEC.md section 8.
+
+  One file, no build step, no dependencies, no network calls. That is deliberate: it has to run
+  in Bluefy on an iPhone (Safari has no Web Bluetooth), and it has to be auditable at a glance,
+  because this is the page that gets to see every device the robot has detected.
+
+  Web Bluetooth needs a secure context, so this has to be served over HTTPS or from localhost.
+  For development: python -m http.server in this folder, then open http://localhost:8000 in
+  desktop Chrome. For the phone: GitHub Pages.
+
+  Nothing here is sent anywhere. There is no analytics, no font fetch, no CDN.
+-->
+<style>
+  :root {
+    --bg: #11131a; --panel: #1a1d27; --line: #2a2f3d;
+    --ink: #e8eaf0; --dim: #9aa2b4;
+    --ok: #4ade80; --wary: #fbbf24; --alarm: #f87171; --accent: #60a5fa;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; background: var(--bg); color: var(--ink);
+    font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  h1 { font-size: 19px; margin: 0 0 2px; }
+  .sub { color: var(--dim); font-size: 13px; margin-bottom: 14px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 14px; margin-bottom: 12px;
+  }
+  .panel h2 {
+    font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
+    color: var(--dim); margin: 0 0 10px; font-weight: 600;
+  }
+  button {
+    font: inherit; font-weight: 600; color: #08111f; background: var(--accent);
+    border: 0; border-radius: 9px; padding: 11px 15px; cursor: pointer;
+    -webkit-appearance: none; min-height: 44px;
+  }
+  button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+  button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr)); gap: 10px; }
+  .stat .k { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  .stat .v { font-size: 19px; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); }
+  th { color: var(--dim); font-weight: 600; font-size: 11px; text-transform: uppercase; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; }
+  #log { max-height: 210px; overflow-y: auto; }
+  #log div { padding: 3px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .pill {
+    display: inline-block; padding: 1px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 700; letter-spacing: .03em;
+  }
+  .pill.ALARM { background: var(--alarm); color: #2a0606; }
+  .pill.WARY  { background: var(--wary);  color: #2b1d00; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #555; margin-right: 6px; }
+  .dot.on { background: var(--ok); }
+  .warn { color: var(--wary); font-size: 13px; }
+  .err  { color: var(--alarm); font-size: 13px; }
+</style>
+</head>
+<body>
+
+<h1>Privacy Buddy</h1>
+<div class="sub"><span id="dot" class="dot"></span><span id="conn">not connected</span></div>
+
+<div class="panel">
+  <div class="row">
+    <button id="btnConnect">Connect</button>
+    <button id="btnDisconnect" class="ghost" disabled>Disconnect</button>
+    <button id="btnRefresh" class="ghost" disabled>Refresh devices</button>
+  </div>
+  <div id="support" class="warn" style="margin-top:10px"></div>
+</div>
+
+<div class="panel">
+  <h2>Status</h2>
+  <div class="grid" id="stats"></div>
+</div>
+
+<div class="panel">
+  <h2>Faces</h2>
+  <div class="row" id="faces"></div>
+</div>
+
+<div class="panel">
+  <h2>Categories — what the robot reacts to</h2>
+  <div class="row" id="cats"></div>
+  <div class="sub" style="margin-top:10px">
+    Switching one off keeps it in the device list but stops it pulling faces. Not saved yet:
+    these reset when the robot reboots (storage is milestone 9).
+  </div>
+</div>
+
+<div class="panel">
+  <h2>Detected devices (<span id="devCount">0</span>)</h2>
+  <div id="devWrap"><div class="sub">Connect and refresh to see what the robot can hear.</div></div>
+</div>
+
+<div class="panel">
+  <h2>Events</h2>
+  <div id="log"></div>
+</div>
+
+<script>
+'use strict';
+
+// Must match src/link/gatt.cpp.
+const SVC    = '6f1a7a00-5c3b-4d8e-9f21-0a7b3c5d1e00';
+const C_STAT = '6f1a7a01-5c3b-4d8e-9f21-0a7b3c5d1e00';
+const C_CMD  = '6f1a7a02-5c3b-4d8e-9f21-0a7b3c5d1e00';
+const C_EVT  = '6f1a7a03-5c3b-4d8e-9f21-0a7b3c5d1e00';
+const C_BULK = '6f1a7a04-5c3b-4d8e-9f21-0a7b3c5d1e00';
+
+const FACES = ['Happy Squint','Curious','Blink Laugh','Bored','Wake Up',
+               'Nervous glance','Glitch','Speedometer'];
+
+// Name and bit position, copied from the DetectionType enum in src/detect/state.h. The status
+// message reports which categories are armed as a bitmask over that enum, so these numbers must
+// match it exactly -- they are the enum's own values, not this list's order.
+//
+// FIND_MY is bit 6, whose enumerator upstream is AIRTAG: only the label was changed, so that
+// signatures.cpp stays byte-identical to reference/. The name here is the label, which is what
+// the robot matches on.
+const CATEGORIES = [
+  ['FLOCK', 1], ['AXON', 2], ['META', 3], ['SKIMMER', 4], ['RAVEN', 5],
+  ['FIND_MY', 6], ['DRONE', 7], ['ALPR', 8], ['CAMERA', 9],
+  ['SAMSUNG_TAG', 10], ['GOOGLE_TAG', 11], ['TILE', 12], ['RING', 13],
+  ['DEAUTH', 14], ['EVIL TWIN', 15], ['IBEACON', 16], ['HACKER', 17],
+  ['LORAWAN', 18], ['MY ALERT', 19], ['LISTENER', 20], ['CAM VENDOR', 21],
+];
+
+const $ = (id) => document.getElementById(id);
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+let dev = null, chStat = null, chCmd = null, chEvt = null, chBulk = null;
+let reqId = 1;
+const pending = new Map();      // id -> {resolve, reject, timer}
+let lastSeq = 0;
+
+// Device-list reassembly: chunks arrive on `bulk` between a header and an end marker.
+let bulk = null;
+
+function log(msg, cls) {
+  const d = document.createElement('div');
+  if (cls) d.className = cls;
+  const t = new Date().toLocaleTimeString();
+  d.innerHTML = '<span class="mono" style="color:var(--dim)">' + t + '</span> ' + msg;
+  $('log').prepend(d);
+  while ($('log').children.length > 120) $('log').lastChild.remove();
+}
+
+function setConnected(on) {
+  $('dot').className = 'dot' + (on ? ' on' : '');
+  $('conn').textContent = on ? 'connected' : 'not connected';
+  $('btnConnect').disabled = on;
+  $('btnDisconnect').disabled = !on;
+  $('btnRefresh').disabled = !on;
+  document.querySelectorAll('#faces button, #cats button').forEach(b => b.disabled = !on);
+}
+
+// ---- status ---------------------------------------------------------------------------------
+
+const STAT_FIELDS = [
+  ['face',  'face'],
+  ['ble',   'BLE seen'],
+  ['wifi',  'Wi-Fi seen'],
+  ['devb',  'BLE devices'],
+  ['devw',  'Wi-Fi devices'],
+  ['match', 'matches'],
+  ['react', 'reactions'],
+  ['supp',  'suppressed'],
+  ['heap',  'heap free'],
+  ['mtu',   'MTU'],
+  ['bond',  'bonds'],
+  ['up',    'uptime'],
+];
+
+function renderStatus(s) {
+  if (s && 'cat' in s) renderCategories(s.cat);
+  const wrap = $('stats');
+  wrap.innerHTML = '';
+  for (const [key, label] of STAT_FIELDS) {
+    if (!(key in s)) continue;
+    let v = s[key];
+    if (key === 'up') v = fmtUptime(v);
+    if (key === 'heap') v = (v / 1024).toFixed(1) + ' KB';
+    if (key === 'cat') continue;        // shown as the toggles, not as a number
+    const d = document.createElement('div');
+    d.className = 'stat';
+    d.innerHTML = '<div class="k"></div><div class="v"></div>';
+    d.querySelector('.k').textContent = label;
+    d.querySelector('.v').textContent = v;
+    wrap.append(d);
+  }
+}
+
+function fmtUptime(ms) {
+  const s = Math.floor(ms / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  if (h) return h + 'h ' + m + 'm';
+  if (m) return m + 'm ' + (s % 60) + 's';
+  return s + 's';
+}
+
+// ---- commands -------------------------------------------------------------------------------
+
+function send(cmd, extra) {
+  if (!chCmd) return Promise.reject(new Error('not connected'));
+  const id = reqId++;
+  const msg = Object.assign({ id: id, c: cmd }, extra || {});
+  const body = enc.encode(JSON.stringify(msg));
+
+  return new Promise((resolve, reject) => {
+    // The robot answers every command explicitly, so a timeout here means the message was lost
+    // or dropped (its command slot is one deep), not that the robot is thinking.
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error('timed out'));
+    }, 6000);
+    pending.set(id, { resolve, reject, timer });
+    chCmd.writeValue(body).catch(err => {
+      clearTimeout(timer);
+      pending.delete(id);
+      reject(err);
+    });
+  });
+}
+
+function settle(id, fn, arg) {
+  const p = pending.get(id);
+  if (!p) return false;
+  clearTimeout(p.timer);
+  pending.delete(id);
+  p[fn](arg);
+  return true;
+}
+
+// ---- notifications --------------------------------------------------------------------------
+
+function onEvent(e) {
+  let m;
+  try { m = JSON.parse(dec.decode(e.target.value)); }
+  catch (err) { log('unparseable event', 'err'); return; }
+
+  if ('e' in m) {
+    if (!settle(m.id, 'reject', new Error(m.e))) log('error: ' + m.e, 'err');
+    else log('command ' + m.id + ' refused: ' + m.e, 'err');
+    return;
+  }
+
+  if ('seq' in m) {
+    // Sequence numbers exist so a gap is visible rather than silent (SPEC.md section 8).
+    if (lastSeq && m.seq > lastSeq + 1) {
+      log('missed ' + (m.seq - lastSeq - 1) + ' event(s)', 'warn');
+    }
+    lastSeq = m.seq;
+    if (m.ev === 'react') {
+      log('<span class="pill ' + m.lvl + '">' + m.lvl + '</span> ' +
+          m.t + ' <span style="color:var(--dim)">' + m.c + ', ' + m.r + ' dBm</span>');
+    } else {
+      log('event: ' + JSON.stringify(m));
+    }
+    return;
+  }
+
+  if ('id' in m) {
+    if (m.face) log('face set to ' + m.face);
+    if ('up' in m) renderStatus(m);
+    settle(m.id, 'resolve', m);
+  }
+}
+
+function onBulk(e) {
+  let m;
+  try { m = JSON.parse(dec.decode(e.target.value)); }
+  catch (err) { log('unparseable bulk chunk', 'err'); return; }
+
+  if (m.bulk === 'devices' && !m.end) { bulk = { total: m.total, rows: [], chunks: 0 }; return; }
+
+  if (m.bulk === 'devices' && m.end) {
+    if (!bulk) return;
+    if (bulk.chunks !== m.chunks) {
+      log('device list incomplete: got ' + bulk.chunks + ' of ' + m.chunks + ' chunks', 'warn');
+    }
+    if (m.skipped) log(m.skipped + ' device(s) skipped by the robot', 'warn');
+    // The robot could not hand some chunks to the Bluetooth stack even after waiting for a
+    // buffer. The list below is therefore short, and silence here would make a partial list look
+    // like the whole one.
+    if (m.lost) log(m.lost + ' chunk(s) never left the robot -- list is incomplete', 'err');
+    renderDevices(bulk.rows);
+    settle(m.id, 'resolve', bulk.rows);
+    bulk = null;
+    return;
+  }
+
+  if (Array.isArray(m.d) && bulk) { bulk.rows.push.apply(bulk.rows, m.d); bulk.chunks++; }
+}
+
+function onStatusNotify(e) {
+  try { renderStatus(JSON.parse(dec.decode(e.target.value))); } catch (err) { /* ignore */ }
+}
+
+// ---- devices --------------------------------------------------------------------------------
+
+function renderDevices(rows) {
+  $('devCount').textContent = rows.length;
+  const wrap = $('devWrap');
+  if (!rows.length) {
+    wrap.innerHTML = '<div class="sub">Nothing in the table yet.</div>';
+    return;
+  }
+  // Closest first: the ones worth caring about are the ones nearby.
+  rows.sort((a, b) => b.r - a.r);
+
+  const t = document.createElement('table');
+  t.innerHTML = '<thead><tr><th>Type</th><th>Conf</th><th>Name</th>' +
+                '<th class="num">dBm</th><th class="num">Hits</th><th>Address</th></tr></thead>';
+  const tb = document.createElement('tbody');
+  for (const d of rows) {
+    const tr = document.createElement('tr');
+    const cells = [
+      d.t,
+      d.c,
+      d.n || '—',
+      String(d.r),
+      String(d.h),
+      d.a + (d.b === 1 ? ' (Wi-Fi ch ' + d.ch + ')' : '')
+    ];
+    cells.forEach((text, i) => {
+      const td = document.createElement('td');
+      if (i === 3 || i === 4) td.className = 'num';
+      if (i === 5) td.className = 'mono';
+      td.textContent = text;          // textContent, never innerHTML: this is device-supplied
+      tr.append(td);
+    });
+    tb.append(tr);
+  }
+  t.append(tb);
+  wrap.innerHTML = '';
+  wrap.append(t);
+}
+
+// ---- connect / disconnect -------------------------------------------------------------------
+
+async function connect() {
+  try {
+    log('asking for the robot…');
+    dev = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SVC] }],
+      optionalServices: [SVC]
+    });
+    dev.addEventListener('gattserverdisconnected', onDisconnected);
+
+    const server = await dev.gatt.connect();
+    const svc = await server.getPrimaryService(SVC);
+
+    chStat = await svc.getCharacteristic(C_STAT);
+    chCmd  = await svc.getCharacteristic(C_CMD);
+    chEvt  = await svc.getCharacteristic(C_EVT);
+    chBulk = await svc.getCharacteristic(C_BULK);
+
+    await chEvt.startNotifications();
+    chEvt.addEventListener('characteristicvaluechanged', onEvent);
+    await chBulk.startNotifications();
+    chBulk.addEventListener('characteristicvaluechanged', onBulk);
+    await chStat.startNotifications();
+    chStat.addEventListener('characteristicvaluechanged', onStatusNotify);
+
+    setConnected(true);
+    log('connected to ' + (dev.name || 'the robot'));
+
+    // The first write is what makes the robot demand pairing, because `command` needs an
+    // encrypted, authenticated link -- and that very write is the one that gets dropped while
+    // the pairing happens around it. So it is retried rather than treated as a dead connection:
+    // on Windows the stack tears the link down to ask for the code and brings it back, and the
+    // page has to survive that.
+    log('reading status — if a code appears on the robot, type it in', 'warn');
+    let s = null;
+    for (let attempt = 1; attempt <= 4 && !s; attempt++) {
+      try {
+        s = await send('get_status');
+      } catch (err) {
+        if (attempt === 4) throw err;
+        log('status attempt ' + attempt + ' failed (' + err.message + '), retrying…', 'warn');
+        await new Promise(r => setTimeout(r, 1500));
+      }
+    }
+    renderStatus(s);
+    await refresh();
+  } catch (err) {
+    log('connect failed: ' + err.message, 'err');
+    setConnected(false);
+  }
+}
+
+function onDisconnected() {
+  setConnected(false);
+  chStat = chCmd = chEvt = chBulk = null;
+  for (const [id, p] of pending) { clearTimeout(p.timer); p.reject(new Error('disconnected')); }
+  pending.clear();
+  bulk = null;
+  // Sequence numbers keep counting on the robot, so forget ours and let the next event reset it
+  // rather than reporting a gap that is really just the time we were away.
+  lastSeq = 0;
+  log('disconnected. The robot carries on scanning regardless.', 'warn');
+}
+
+async function refresh() {
+  try { await send('get_devices'); }
+  catch (err) { log('device list failed: ' + err.message, 'err'); }
+}
+
+// ---- wiring ---------------------------------------------------------------------------------
+
+// ---- category toggles -----------------------------------------------------------------------
+
+function renderCategories(mask) {
+  for (const [name, bit] of CATEGORIES) {
+    const b = document.getElementById('cat-' + bit);
+    if (!b) continue;
+    const on = ((mask >>> bit) & 1) === 1;
+    b.dataset.on = on ? '1' : '0';
+    b.style.background = on ? 'var(--accent)' : 'transparent';
+    b.style.color = on ? '#08111f' : 'var(--dim)';
+    b.textContent = name + (on ? '' : ' (off)');
+  }
+}
+
+for (const [name, bit] of CATEGORIES) {
+  const b = document.createElement('button');
+  b.className = 'ghost';
+  b.id = 'cat-' + bit;
+  b.textContent = name;
+  b.disabled = true;
+  b.addEventListener('click', async () => {
+    const want = b.dataset.on === '1' ? 0 : 1;
+    try {
+      const r = await send('set_category', { t: name, on: want });
+      if (r && 'cat' in r) renderCategories(r.cat);
+    } catch (err) {
+      log('set_category failed: ' + err.message, 'err');
+    }
+  });
+  $('cats').append(b);
+}
+
+for (const name of FACES) {
+  const b = document.createElement('button');
+  b.className = 'ghost';
+  b.textContent = name;
+  b.disabled = true;
+  b.addEventListener('click', async () => {
+    try { await send('play_face', { n: name }); }
+    catch (err) { log('play_face failed: ' + err.message, 'err'); }
+  });
+  $('faces').append(b);
+}
+
+$('btnConnect').addEventListener('click', connect);
+$('btnRefresh').addEventListener('click', refresh);
+$('btnDisconnect').addEventListener('click', () => { if (dev && dev.gatt.connected) dev.gatt.disconnect(); });
+
+if (!navigator.bluetooth) {
+  $('support').textContent =
+    'This browser has no Web Bluetooth. On iPhone use Bluefy; Safari and Chrome for iOS will not work. ' +
+    'On desktop use Chrome or Edge, served over HTTPS or from localhost.';
+  $('btnConnect').disabled = true;
+} else if (!window.isSecureContext) {
+  $('support').textContent =
+    'Not a secure context, so Web Bluetooth is blocked. Serve this page over HTTPS or from localhost.';
+  $('btnConnect').disabled = true;
+}
+
+renderStatus({});
+</script>
+</body>
+</html>
