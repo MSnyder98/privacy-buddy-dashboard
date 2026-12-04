@@ -831,14 +831,34 @@ function nearness(r) {
   return 'further off';
 }
 
-// Heard within GONE_MS, by the robot's own clock. Unknown age counts as present: a row we cannot
-// date is not evidence of absence, and silently hiding devices would be the worse failure of the
-// two on a tool like this.
-const GONE_MS = 45000;
+// How long a device stays on this tab after it goes quiet -- learned from that device, not set
+// by us. `gap` is the longest silence it has come back from, measured by the robot.
+//
+// This replaced a flat 45 seconds, which was double the worst gap the project had measured (the
+// owner's camera, silent 20+ seconds between bursts). That number fits the camera and nothing
+// else: a Wi-Fi access point beacons ten times a second and should disappear in seconds. And
+// since both of those are Wi-Fi, a Bluetooth-versus-Wi-Fi rule could not have fixed it either --
+// the thing that varies is chatty versus bursty, which lives inside each radio, not between them.
+//
+// GONE_MULT is the headroom: a device gets several times its own worst silence before it is
+// called gone, because the longest gap seen so far is a sample, not a guarantee.
+const GONE_MULT   = 3;
+const GONE_MIN_MS = 10000;   // never twitchier than this, however chatty the device
+const GONE_MAX_MS = 90000;   // never more patient than this, however bursty
+const GONE_UNKNOWN_MS = 45000;  // nothing learned yet: the old flat value, as the fallback
+
+function goneAfter(d) {
+  // A device heard once has taught us nothing, and a gap of 0 would mean "drop at GONE_MIN".
+  // Treat it as unknown instead: being too quick to hide a device is the worse mistake.
+  if (typeof d.gap !== 'number' || d.gap <= 0) return GONE_UNKNOWN_MS;
+  return Math.min(GONE_MAX_MS, Math.max(GONE_MIN_MS, d.gap * GONE_MULT));
+}
+
+// Unknown age counts as present: a row we cannot date is not evidence of absence, and silently
+// hiding devices is the worse failure of the two on a tool like this.
 function stillHere(d) {
   if (!devUptime || typeof d.ls !== 'number') return true;
-  const ms = devUptime - d.ls;
-  return !(ms > GONE_MS);
+  return !((devUptime - d.ls) > goneAfter(d));
 }
 
 function drawOverview() {
