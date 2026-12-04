@@ -39,6 +39,36 @@
     font-size: 12px; text-transform: uppercase; letter-spacing: .08em;
     color: var(--dim); margin: 0 0 10px; font-weight: 600;
   }
+  /* ---- the two views ---- */
+  .tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .tab {
+    flex: 1; padding: 10px; border-radius: 10px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--dim); font-weight: 600; cursor: pointer;
+  }
+  .tab.on { color: var(--ink); border-color: var(--accent); }
+  /* The headline is the whole point of Overview: one sentence, readable across a room, in the
+     colour that matches it. The tint stays faint on purpose -- a red panel every time a
+     neighbour's doorbell appears is how somebody learns to stop reading the panel. */
+  .headline { border-radius: 10px; padding: 14px; margin-bottom: 12px; border: 1px solid var(--line); }
+  .headline .sub { margin-bottom: 0; }
+  #headlineBig { font-size: 20px; font-weight: 650; margin-bottom: 6px; }
+  .headline.clear { border-color: var(--ok);    background: rgba(74,222,128,.07); }
+  .headline.wary  { border-color: var(--wary);  background: rgba(251,191,36,.08); }
+  .headline.alarm { border-color: var(--alarm); background: rgba(248,113,113,.09); }
+  #headlineBig.clear { color: var(--ok); }
+  #headlineBig.wary  { color: var(--wary); }
+  #headlineBig.alarm { color: var(--alarm); }
+  /* One plain-language card per thing worth attention. No addresses, no dBm, no category
+     enum -- all of that lives one tab across. */
+  .pcard {
+    border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 8px;
+    display: flex; gap: 12px; align-items: flex-start;
+  }
+  .pcard .what { font-weight: 600; margin-bottom: 3px; }
+  .pcard .why  { color: var(--dim); font-size: 13px; }
+  .pcard .grow { flex: 1; min-width: 0; }
+  .pcard.alarm { border-color: var(--alarm); }
+  .pcard.wary  { border-color: var(--wary); }
   button {
     font: inherit; font-weight: 600; color: #08111f; background: var(--accent);
     border: 0; border-radius: 9px; padding: 11px 15px; cursor: pointer;
@@ -135,6 +165,35 @@
   </div>
   <div id="support" class="warn" style="margin-top:10px"></div>
 </div>
+
+<!-- Two views, because this page grew out of debugging and reads like it. The owner asked for
+     "a separate tab with advanced features and then the normal tab where it would show useful
+     information". Overview answers one question -- is anything worth my attention right now --
+     in sentences. Advanced is the whole instrument panel, unchanged.
+
+     The connect row stays ABOVE the tabs: it is the one thing both views need, and a Connect
+     button that hides when you switch tabs is a bug report waiting to happen. -->
+<div class="tabs" role="tablist">
+  <button id="tabBtnSimple" class="tab on" role="tab" aria-selected="true">Overview</button>
+  <button id="tabBtnAdv" class="tab" role="tab" aria-selected="false">Advanced</button>
+</div>
+
+<div id="viewSimple">
+  <div class="panel">
+    <div id="headline" class="headline none">
+      <div id="headlineBig">Not connected</div>
+      <div id="headlineSub" class="sub">Connect to the robot to see what it can hear.</div>
+    </div>
+    <div id="plainWrap"></div>
+  </div>
+
+  <div class="panel">
+    <h2>What the robot is doing</h2>
+    <div id="plainDoing" class="sub">Nothing yet.</div>
+  </div>
+</div>
+
+<div id="viewAdv" hidden>
 
 <div class="panel">
   <h2>Status</h2>
@@ -233,6 +292,8 @@
   <div id="log"></div>
 </div>
 
+</div><!-- /viewAdv -->
+
 <script>
 'use strict';
 
@@ -283,6 +344,8 @@ function log(msg, cls) {
 }
 
 function setConnected(on) {
+  linkUp = on;
+  drawOverview();
   $('dot').className = 'dot' + (on ? ' on' : '');
   $('conn').textContent = on ? 'connected' : 'not connected';
   $('btnConnect').disabled = on;
@@ -305,20 +368,52 @@ function setConnected(on) {
 
 // ---- status ---------------------------------------------------------------------------------
 
+// Labels and, more importantly, what each one MEANS. The owner read "BLE seen 9,000" and asked
+// what it was -- a fair question, because the label says neither what was counted nor that it
+// counts radio chatter rather than things in the room. The third column is the explanation, shown
+// on tap or hover. A counter nobody can interpret is decoration.
 const STAT_FIELDS = [
-  ['face',  'face'],
-  ['ble',   'BLE seen'],
-  ['wifi',  'Wi-Fi seen'],
-  ['devb',  'BLE devices'],
-  ['devw',  'Wi-Fi devices'],
-  ['match', 'matches'],
-  ['react', 'reactions'],
-  ['supp',  'suppressed'],
-  ['heap',  'heap free'],
-  ['mtu',   'MTU'],
-  ['bond',  'bonds'],
-  ['up',    'uptime'],
+  ['face',  'face',                    'The animation playing on the robot right now.'],
+  ['ble',   'Bluetooth signals heard', 'Every Bluetooth advertisement the robot has heard since it was switched on — NOT a count of devices. One phone or watch shouts several times a second, so a handful of devices in a room makes thousands of these in a few minutes. It only ever goes up; if it stops climbing, the radio has stopped.'],
+  ['wifi',  'Wi-Fi frames heard',      'Wi-Fi packets kept since switch-on, again not a device count. Much lower than the Bluetooth number for two reasons: the robot hops across 13 Wi-Fi channels and so hears any one of them about a second in thirteen, and it keeps only the frames it has a use for.'],
+  ['devb',  'Bluetooth devices',       'How many separate Bluetooth devices are in the table right now. THIS is the "how much is around me" number. Devices drop off it when they go quiet.'],
+  ['devw',  'Wi-Fi devices',           'How many separate Wi-Fi devices are in the table right now.'],
+  ['match', 'matched a signature',     'How many of those signals matched something the robot recognises — a camera maker, a tracker, a known kind of hardware. The rest are unremarkable.'],
+  ['react', 'faces pulled',            'How many times the robot has actually reacted to something.'],
+  ['supp',  'reactions held back',     'Reactions the robot decided against: the same device again within its cooldown, or a category switched off. High here next to a low "faces pulled" means it is seeing things and deliberately staying calm.'],
+  ['heap',  'memory free',             'Free RAM. Interesting only if it falls steadily, which would mean a leak.'],
+  ['mtu',   'Bluetooth packet size',   'How much data fits in one message to the phone. 23 is the fallback; a larger number means the phone negotiated a faster link.'],
+  ['bond',  'paired phones',           'How many phones are paired with the robot. Hold BOOT while switching it on to clear them.'],
+  ['up',    'switched on for',         'How long since the robot last booted.'],
 ];
+
+// The Overview's second panel: what the robot is up to, in a sentence. Counters belong in
+// Advanced; what belongs here is the thing somebody would actually want confirmed -- that it is
+// awake, that it is listening to both radios, and whether it will make a noise.
+//
+// The reaction count is the one number kept, because "it has reacted 3 times" is a fact about the
+// person's own day. Switched-off categories are named too: a robot that has quietly stopped
+// watching for cameras should say so where the simple view can see it.
+function drawDoing(s) {
+  const el = $('plainDoing');
+  if (!el || !s) return;
+  const bits = [];
+  bits.push('Listening on Bluetooth and Wi-Fi.');
+  if (typeof s.face === 'string' && s.face) bits.push('Its face is ' + s.face + '.');
+  bits.push(soundOn ? 'Sound is on.' : 'Sound is off, so it reacts silently.');
+  if (typeof s.react === 'number') {
+    bits.push(s.react === 0 ? 'It has not reacted to anything yet.'
+                            : 'It has reacted ' + s.react + (s.react === 1 ? ' time.' : ' times.'));
+  }
+  const off = offCategories();
+  if (off === 0) {
+    bits.push('It is watching for every kind of device it knows.');
+  } else if (off > 0) {
+    bits.push(off + ' categor' + (off === 1 ? 'y is' : 'ies are') +
+              ' switched off, so it will not react to those. They are under Advanced.');
+  }
+  el.textContent = bits.join(' ');
+}
 
 function renderStatus(s) {
   if (s && 'cat' in s) renderCategories(s.cat);
@@ -339,19 +434,25 @@ function renderStatus(s) {
     }
   }
 
+  drawDoing(s);
+
   const wrap = $('stats');
   wrap.innerHTML = '';
-  for (const [key, label] of STAT_FIELDS) {
+  for (const [key, label, help] of STAT_FIELDS) {
     if (!(key in s)) continue;
     let v = s[key];
     if (key === 'up') v = fmtUptime(v);
     if (key === 'heap') v = (v / 1024).toFixed(1) + ' KB';
+    // Thousands separators: "9,214" is a number somebody can read at a glance, "9214" is a
+    // string they have to count the digits of.
+    if (typeof v === 'number') v = v.toLocaleString();
     if (key === 'cat') continue;        // shown as the toggles, not as a number
     const d = document.createElement('div');
     d.className = 'stat';
     d.innerHTML = '<div class="k"></div><div class="v"></div>';
     d.querySelector('.k').textContent = label;
     d.querySelector('.v').textContent = v;
+    if (help) d.title = help;           // tap and hold on a phone, hover on a desktop
     wrap.append(d);
   }
 }
@@ -604,6 +705,7 @@ function renderDevices(rows) {
 
 function drawDevices() {
   const rows = devRows;
+  drawOverview();            // same rows, said in sentences, one tab across
   $('devCount').textContent = rows.length;
   const wrap = $('devWrap');
   wrap.innerHTML = '';
@@ -661,6 +763,153 @@ function drawDevices() {
     }
     wrap.append(box);
   }
+}
+
+// ---- the Overview tab -------------------------------------------------------------------------
+//
+// Everything here is a translation of data the Advanced tab already shows. It adds no new facts
+// and hides nothing that would change the answer: a device that would alarm the robot appears
+// here, and the thing it says about it is the thing the other tab says in its own vocabulary.
+//
+// The rule it follows is that an ordinary person's question is "should I care?", and a category
+// name, a signal strength in dBm and a MAC address do not answer it. A sentence does.
+
+let linkUp = false;
+// null until the robot has told us. -1 from offCategories() means "not known yet", which is not
+// the same as "none off" and must not be reported as it.
+let catMask = null;
+
+function offCategories() {
+  if (catMask === null) return -1;
+  let off = 0;
+  for (const [, bit] of CATEGORIES) if (((catMask >>> bit) & 1) !== 1) off++;
+  return off;
+}
+
+// What each category IS, said the way somebody would say it out loud. Keyed on the type name the
+// firmware prints (state.h detectionTypeName), so a type added there without a line here falls
+// back to its own name rather than vanishing -- being unnamed is its own bug, as the AirPods
+// were. Deliberately plain: no "surveillance infrastructure", no "adversary".
+const PLAIN = {
+  'FLOCK':       ['A Flock camera', 'An automatic number-plate camera, the kind fitted on poles and police cars.'],
+  'ALPR':        ['A number-plate reader', 'It photographs plates and logs where and when it saw them.'],
+  'AXON':        ['Police body-camera kit', 'An Axon body camera or dock announcing itself.'],
+  'RAVEN':       ['A gunshot sensor', 'A microphone array that listens for gunfire, and to everything else.'],
+  'CAMERA':      ['A camera', 'A device from a company that makes surveillance cameras.'],
+  'CAM VENDOR':  ['Possibly a camera', 'Made by a company that sells cameras — but they sell routers and plugs too, so this is a maybe, not a finding.'],
+  'RING':        ['A doorbell camera', 'A Ring doorbell or camera.'],
+  'LISTENER':    ['A smart speaker', 'A speaker with microphones in it — worth knowing about in a room that is not yours.'],
+  'DRONE':       ['A drone', 'A drone broadcasting its required ID.'],
+  'SKIMMER':     ['Possibly a card skimmer', 'A cheap Bluetooth module of the type found inside tampered card readers and petrol pumps.'],
+  'HACKER':      ['Wi-Fi attack hardware', 'A tool built for attacking wireless networks — a Flipper, a Pineapple, a deauther.'],
+  'DEAUTH':      ['Something is knocking devices off Wi-Fi', 'A burst of disconnect frames. That is an attack, not normal traffic.'],
+  'EVIL TWIN':   ['A fake Wi-Fi network', 'One network name coming from two different pieces of hardware. One of them is impersonating the other.'],
+  'FIND_MY':     ['A tracker away from its owner', 'An Apple tracker that is not near the person who owns it. This is the one worth a second look.'],
+  'GOOGLE_TAG':  ['A Google tracker', 'A Find Hub tag.'],
+  'SAMSUNG_TAG': ['A Samsung tracker', 'A SmartTag.'],
+  'TILE':        ['A Tile tracker', 'A Tile tag.'],
+  'META':        ['Meta smart glasses', 'Glasses with a camera in them.'],
+  'IBEACON':     ['A shop beacon', 'The kind of beacon shops and venues use to tell where you are inside a building.'],
+  'PERSONAL':    ['Somebody’s phone or earbuds', 'A personal Apple device sitting with its owner. Not a tracker.'],
+};
+
+// Distance, in words. The robot only knows how loud something is, which is not the same as how
+// far away it is -- a camera behind a wall reads quieter than a phone across the room -- so the
+// words stay vague on purpose rather than inventing metres.
+function nearness(r) {
+  if (r >= -50) return 'very close';
+  if (r >= -65) return 'close';
+  if (r >= -80) return 'somewhere nearby';
+  return 'further off';
+}
+
+function drawOverview() {
+  const big  = $('headlineBig');
+  const sub  = $('headlineSub');
+  const box  = $('headline');
+  const wrap = $('plainWrap');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+
+  if (!linkUp) {
+    box.className = 'headline';
+    big.className = '';
+    big.textContent = 'Not connected';
+    sub.textContent = 'Connect to the robot to see what it can hear.';
+    $('plainDoing').textContent = 'Nothing yet.';
+    return;
+  }
+
+  const rows  = devRows;
+  const alarm = rows.filter((d) => d.w === 2);
+  const wary  = rows.filter((d) => d.w === 1);
+  // Things the robot does not react to but a person might still want to see, because they are in
+  // the room. PERSONAL is excluded by name: phones and earbuds are the clutter the owner asked
+  // to get away from, and they are one tab across, not gone.
+  const near  = rows.filter((d) => d.w === 0 && d.r >= -65 && d.t !== 'PERSONAL');
+
+  const worst = alarm.length ? 'alarm' : wary.length ? 'wary' : 'clear';
+  box.className = 'headline ' + worst;
+  big.className = worst;
+
+  if (alarm.length) {
+    big.textContent = alarm.length === 1 ? 'Something is worth your attention'
+                                         : alarm.length + ' things are worth your attention';
+    sub.textContent = 'The robot reacts to these.';
+  } else if (wary.length) {
+    big.textContent = wary.length === 1 ? 'One thing to keep an eye on'
+                                        : wary.length + ' things to keep an eye on';
+    sub.textContent = 'Nothing alarming — but these are the kind of device this robot watches for.';
+  } else {
+    big.textContent = 'Nothing worth worrying about';
+    sub.textContent = near.length === 0 ? 'Nothing of concern in range.'
+                    : near.length === 1 ? 'One device nearby, and nothing to worry about.'
+                    : near.length + ' devices nearby, none of them a concern.';
+  }
+
+  for (const d of [...alarm, ...wary].sort((a, b) => b.r - a.r)) wrap.append(plainCard(d, true));
+  if (!alarm.length && !wary.length) {
+    for (const d of near.sort((a, b) => b.r - a.r).slice(0, 5)) wrap.append(plainCard(d, false));
+  }
+}
+
+function plainCard(d, hot) {
+  const el = document.createElement('div');
+  el.className = 'pcard' + (d.w === 2 ? ' alarm' : d.w === 1 ? ' wary' : '');
+
+  const grow = document.createElement('div');
+  grow.className = 'grow';
+
+  const p = PLAIN[d.t] || [d.t, ''];
+  const what = document.createElement('div');
+  what.className = 'what';
+  // The vendor is the most useful word on the card when there is one -- "A camera (TP-Link)"
+  // tells somebody more than either half alone. textContent throughout: device-supplied.
+  what.textContent = p[0] + (d.v ? ' (' + d.v + ')' : '');
+  grow.append(what);
+
+  const why = document.createElement('div');
+  why.className = 'why';
+  const bits = [];
+  if (p[1]) bits.push(p[1]);
+  bits.push('It is ' + nearness(d.r) + '.');
+  // A maybe must look like a maybe. The robot's own confidence is the honest thing to pass on,
+  // and hiding it in the simple view would make the simple view the dishonest one.
+  if ((d.c || '').indexOf('LOW') === 0) bits.push('The robot is not certain about this one.');
+  why.textContent = bits.join(' ');
+  grow.append(why);
+  el.append(grow);
+
+  if (hot) {
+    const b = document.createElement('button');
+    b.className = 'ghost';
+    b.textContent = 'Find it';
+    b.title = 'Starts a fox hunt: the robot turns into a tracker screen that gets stronger as you ' +
+              'get closer to this device.';
+    b.addEventListener('click', () => startHunt({ a: d.a, b: d.b }));
+    el.append(b);
+  }
+  return el;
 }
 
 // One collapsible group. `open` decides the initial state only -- once the owner has opened or
@@ -1240,6 +1489,7 @@ async function refresh() {
 // ---- category toggles -----------------------------------------------------------------------
 
 function renderCategories(mask) {
+  catMask = mask;
   let off = 0;
   for (const [, bit] of CATEGORIES) if (((mask >>> bit) & 1) !== 1) off++;
   // Said on the closed summary, so switching something off never becomes invisible.
@@ -1297,6 +1547,20 @@ function setDevFilter(all) {
   $('chipAll').setAttribute('aria-pressed', all ? 'true' : 'false');
   drawDevices();
 }
+// ---- the two views --------------------------------------------------------------------------
+// Plain hidden/shown rather than a router or a hash: this page is one file served off a BLE
+// device to one phone, and the back button belongs to Bluefy, not to us.
+function showView(simple) {
+  $('viewSimple').hidden = !simple;
+  $('viewAdv').hidden    = simple;
+  $('tabBtnSimple').className = 'tab' + (simple ? ' on' : '');
+  $('tabBtnAdv').className    = 'tab' + (simple ? '' : ' on');
+  $('tabBtnSimple').setAttribute('aria-selected', simple ? 'true' : 'false');
+  $('tabBtnAdv').setAttribute('aria-selected', simple ? 'false' : 'true');
+}
+$('tabBtnSimple').addEventListener('click', () => showView(true));
+$('tabBtnAdv').addEventListener('click', () => showView(false));
+
 $('chipWorth').addEventListener('click', () => setDevFilter(false));
 $('chipAll').addEventListener('click', () => setDevFilter(true));
 
