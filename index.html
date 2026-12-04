@@ -188,13 +188,14 @@
     <div id="plainWrap"></div>
   </div>
 
-  <div class="panel">
-    <h2>What the robot is doing</h2>
-    <div id="plainDoing" class="sub">Nothing yet.</div>
-  </div>
 </div>
 
 <div id="viewAdv" hidden>
+
+<div class="panel">
+  <h2>What the robot is doing</h2>
+  <div id="plainDoing" class="sub">Nothing yet.</div>
+</div>
 
 <div class="panel">
   <h2>Status</h2>
@@ -438,6 +439,10 @@ function renderStatus(s) {
   }
 
   drawDoing(s);
+  // Status arrives about once a second and carries the robot's clock, so this is also what lets
+  // a device that has gone quiet drop off the Overview promptly rather than at the next
+  // ten-second refresh.
+  drawOverview();
 
   const wrap = $('stats');
   wrap.innerHTML = '';
@@ -826,6 +831,16 @@ function nearness(r) {
   return 'further off';
 }
 
+// Heard within GONE_MS, by the robot's own clock. Unknown age counts as present: a row we cannot
+// date is not evidence of absence, and silently hiding devices would be the worse failure of the
+// two on a tool like this.
+const GONE_MS = 45000;
+function stillHere(d) {
+  if (!devUptime || typeof d.ls !== 'number') return true;
+  const ms = devUptime - d.ls;
+  return !(ms > GONE_MS);
+}
+
 function drawOverview() {
   const big  = $('headlineBig');
   const sub  = $('headlineSub');
@@ -843,7 +858,16 @@ function drawOverview() {
     return;
   }
 
-  const rows  = devRows;
+  // GONE QUIET MEANS GONE, on this tab. The robot's table keeps a device for a good while after
+  // it stops transmitting, which is right for a record and wrong for a view meant to answer
+  // "what is here now" -- the owner stopped advertising from a phone and the entry sat there.
+  // Advanced keeps every row, with its age on it; this tab shows what is still talking.
+  //
+  // The window is generous on purpose. Plenty of devices are legitimately quiet between bursts:
+  // the owner's own camera goes silent for twenty seconds at a time, and a tracker can advertise
+  // once every four seconds. Dropping things after a few seconds would make the list flicker and
+  // teach nobody anything.
+  const rows  = devRows.filter(stillHere);
   const alarm = rows.filter((d) => d.w === 2);
   const wary  = rows.filter((d) => d.w === 1);
   // Things the robot does not react to but a person might still want to see, because they are in
@@ -864,18 +888,20 @@ function drawOverview() {
                                         : wary.length + ' things to keep an eye on';
     sub.textContent = 'Nothing alarming — but these are the kind of device this robot watches for.';
   } else {
-    // THE CAVEAT MATTERS MORE THAN THE REASSURANCE. "Nothing worth worrying about" is a claim
-    // about the room, but with categories switched off it is really a claim about what the robot
-    // is still willing to look for -- and with every category off it would say this in a room
-    // full of cameras. A quiet all-clear that cannot be wrong is not an all-clear.
+    // With categories switched off the robot is not entitled to say a room is clear -- it would
+    // say it in a room full of cameras, because nothing can reach alarm when nothing is armed.
+    // The owner asked for that explanation to live in Advanced rather than take the top of the
+    // Overview, which is fair: it is a settings problem, not a finding, and it was shouting.
+    //
+    // So the caveat shrinks to the one thing that cannot be dropped -- the headline stops making
+    // a claim about the room and stays neutral in colour, rather than going green over an
+    // all-clear nobody checked. The counting and the "turn them back on" live under Advanced.
     const off = offCategories();
     if (off > 0) {
       box.className = 'headline';
       big.className = '';
-      big.textContent = 'Not watching for everything';
-      sub.textContent = off + ' categor' + (off === 1 ? 'y is' : 'ies are') + ' switched off, so ' +
-                        'the robot cannot tell you this room is clear. Nothing it is still ' +
-                        'watching for has come up. Turn them back on under Advanced.';
+      big.textContent = 'Nothing has come up';
+      sub.textContent = 'Some categories are switched off — see Advanced.';
     } else {
       big.textContent = 'Nothing worth worrying about';
       sub.textContent = near.length === 0 ? 'Nothing of concern in range.'
