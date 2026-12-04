@@ -955,7 +955,11 @@ function plainCard(d, hot) {
   what.className = 'what';
   // The vendor is the most useful word on the card when there is one -- "A camera (TP-Link)"
   // tells somebody more than either half alone. textContent throughout: device-supplied.
-  what.textContent = p[0] + (d.v ? ' (' + d.v + ')' : '');
+  //
+  // A label the firmware already bracketed is its own hedge -- "(iPhone?)" means "probably a
+  // phone" (ble_kind.h) -- so it is not bracketed again into "((iPhone?))".
+  const v = d.v || '';
+  what.textContent = !v ? p[0] : v[0] === '(' ? p[0] + ' ' + v : p[0] + ' (' + v + ')';
   grow.append(what);
 
   const why = document.createElement('div');
