@@ -887,15 +887,24 @@ function drawOverview() {
     big.textContent = wary.length === 1 ? 'One thing to keep an eye on'
                                         : wary.length + ' things to keep an eye on';
     sub.textContent = 'Nothing alarming — but these are the kind of device this robot watches for.';
-  } else {
-    // With categories switched off the robot is not entitled to say a room is clear -- it would
-    // say it in a room full of cameras, because nothing can reach alarm when nothing is armed.
-    // The owner asked for that explanation to live in Advanced rather than take the top of the
-    // Overview, which is fair: it is a settings problem, not a finding, and it was shouting.
+  } else if (near.length) {
+    // THE HEADLINE DESCRIBES THE LIST UNDER IT. It used to be able to say "Nothing has come up"
+    // above a card reading "Meta smart glasses", which is the page contradicting itself on one
+    // screen -- the owner caught it immediately. A headline that denies what is printed beneath
+    // it is worse than no headline.
     //
-    // So the caveat shrinks to the one thing that cannot be dropped -- the headline stops making
-    // a claim about the room and stays neutral in colour, rather than going green over an
-    // all-clear nobody checked. The counting and the "turn them back on" live under Advanced.
+    // Neutral, not green: these are things in the room that the robot is not reacting to, which
+    // is not the same as an all-clear and must not be coloured like one.
+    box.className = 'headline';
+    big.className = '';
+    big.textContent = near.length === 1 ? 'One device nearby'
+                                        : near.length + ' devices nearby';
+    sub.textContent = 'Nothing the robot reacts to.' +
+                      (offCategories() > 0 ? ' Some categories are switched off — see Advanced.' : '');
+  } else {
+    // Genuinely nothing to show. Only here is an all-clear honest, and only when the robot is
+    // armed: with categories off it would print this in a room full of cameras, because nothing
+    // can reach alarm when nothing is watching for it. So that case stays grey and claims less.
     const off = offCategories();
     if (off > 0) {
       box.className = 'headline';
@@ -904,9 +913,7 @@ function drawOverview() {
       sub.textContent = 'Some categories are switched off — see Advanced.';
     } else {
       big.textContent = 'Nothing worth worrying about';
-      sub.textContent = near.length === 0 ? 'Nothing of concern in range.'
-                      : near.length === 1 ? 'One device nearby, and nothing to worry about.'
-                      : near.length + ' devices nearby, none of them a concern.';
+      sub.textContent = 'Nothing of concern in range.';
     }
   }
 
