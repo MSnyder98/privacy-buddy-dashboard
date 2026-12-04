@@ -164,6 +164,7 @@
     <button id="btnRefresh" class="ghost" disabled>Refresh devices</button>
   </div>
   <div id="support" class="warn" style="margin-top:10px"></div>
+  <div id="freshness" class="sub" style="margin:10px 0 0"></div>
 </div>
 
 <!-- Two views, because this page grew out of debugging and reads like it. The owner asked for
@@ -345,7 +346,9 @@ function log(msg, cls) {
 
 function setConnected(on) {
   linkUp = on;
+  if (!on) lastDevMs = 0;    // a stale list from a dead link must not look fresh
   drawOverview();
+  drawFreshness();
   $('dot').className = 'dot' + (on ? ' on' : '');
   $('conn').textContent = on ? 'connected' : 'not connected';
   $('btnConnect').disabled = on;
@@ -861,10 +864,24 @@ function drawOverview() {
                                         : wary.length + ' things to keep an eye on';
     sub.textContent = 'Nothing alarming — but these are the kind of device this robot watches for.';
   } else {
-    big.textContent = 'Nothing worth worrying about';
-    sub.textContent = near.length === 0 ? 'Nothing of concern in range.'
-                    : near.length === 1 ? 'One device nearby, and nothing to worry about.'
-                    : near.length + ' devices nearby, none of them a concern.';
+    // THE CAVEAT MATTERS MORE THAN THE REASSURANCE. "Nothing worth worrying about" is a claim
+    // about the room, but with categories switched off it is really a claim about what the robot
+    // is still willing to look for -- and with every category off it would say this in a room
+    // full of cameras. A quiet all-clear that cannot be wrong is not an all-clear.
+    const off = offCategories();
+    if (off > 0) {
+      box.className = 'headline';
+      big.className = '';
+      big.textContent = 'Not watching for everything';
+      sub.textContent = off + ' categor' + (off === 1 ? 'y is' : 'ies are') + ' switched off, so ' +
+                        'the robot cannot tell you this room is clear. Nothing it is still ' +
+                        'watching for has come up. Turn them back on under Advanced.';
+    } else {
+      big.textContent = 'Nothing worth worrying about';
+      sub.textContent = near.length === 0 ? 'Nothing of concern in range.'
+                      : near.length === 1 ? 'One device nearby, and nothing to worry about.'
+                      : near.length + ' devices nearby, none of them a concern.';
+    }
   }
 
   for (const d of [...alarm, ...wary].sort((a, b) => b.r - a.r)) wrap.append(plainCard(d, true));
@@ -1479,10 +1496,62 @@ function onDisconnected() {
   log('disconnected. The robot carries on scanning regardless.', 'warn');
 }
 
+// ---- keeping the list fresh -------------------------------------------------------------------
+//
+// The device list used to be fetched on connect and on the Refresh button, and never otherwise.
+// That makes the page lie by omission: the owner advertised a service from a phone, watched the
+// dashboard, and concluded the robot had stopped detecting it. The robot had seen it instantly
+// (392 hits at -50 dBm) -- the page was showing a snapshot taken before the advert started.
+//
+// So it refreshes itself, with three brakes, because a bulk reply is not free. Sending the device
+// list blocks the detect task that is also draining the radio queue, and the serial line says so
+// out loud ("DEAF while sending") when a refresh costs observations. Hence:
+//
+//   - a floor of REFRESH_MS between fetches, not a tight poll;
+//   - never while one is already in flight;
+//   - never while a hunt is running, because a hunt wants every frame the target sends and this
+//     is precisely the moment to not go deaf;
+//   - never while the page is hidden, which on a phone is most of the time.
+//
+// And the age is always on screen, because the honest fix for stale data is not only to refresh
+// but to admit when it last happened.
+const REFRESH_MS = 10000;
+let lastDevMs  = 0;
+let refreshing = false;
+
 async function refresh() {
-  try { await send('get_devices'); }
-  catch (err) { log('device list failed: ' + err.message, 'err'); }
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    await send('get_devices');
+    lastDevMs = Date.now();
+  } catch (err) {
+    log('device list failed: ' + err.message, 'err');
+  } finally {
+    refreshing = false;
+    drawFreshness();
+  }
 }
+
+function drawFreshness() {
+  const el = $('freshness');
+  if (!el) return;
+  if (!linkUp)   { el.textContent = ''; return; }
+  if (!lastDevMs) { el.textContent = 'Device list not loaded yet.'; return; }
+  const secs = Math.round((Date.now() - lastDevMs) / 1000);
+  const when = secs < 5 ? 'just now' : secs < 60 ? secs + 's ago'
+             : Math.round(secs / 60) + ' min ago';
+  el.textContent = 'Device list updated ' + when +
+                   (huntTarget ? ' — paused while the hunt runs.' : '. It refreshes by itself.');
+}
+
+setInterval(() => {
+  drawFreshness();
+  if (!linkUp || refreshing || huntTarget) return;
+  if (typeof document.hidden === 'boolean' && document.hidden) return;
+  if (Date.now() - lastDevMs < REFRESH_MS) return;
+  refresh();
+}, 2000);
 
 // ---- wiring ---------------------------------------------------------------------------------
 
