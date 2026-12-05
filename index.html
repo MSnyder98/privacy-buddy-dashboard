@@ -140,12 +140,7 @@
         border: 0; background: none; width: 100%; text-align: left; color: var(--ink);
         cursor: pointer; min-height: 0; font-family: inherit; }
 .trow:nth-child(even) { background: var(--term-zeb); }
-.trow.gone { color: #5b6377; }
-.trow.fold { color: var(--term-ink); font-weight: 700; background: #10131c; }
-.trow.fold .c:first-child { text-align: center; }
-.trow.sub .c:first-child { padding-left: 14px; }
-.trow.sub { background: #0e1016; }
-.trow.sub:nth-child(even) { background: var(--term-zeb); }          /* not heard lately: upstream dims these, it does not hide them */
+.trow.gone { color: #5b6377; }   /* heard nothing lately: dimmed, not hidden */
 .trow .c { padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trow .band { background: var(--term-band); }   /* the column the list is sorted by */
 .trow .kind { font-weight: 700; letter-spacing: .04em; }
@@ -255,6 +250,46 @@
 <div id="viewAdv" hidden>
 
 <div class="panel">
+  <h2>Fox hunt</h2>
+  <div class="row">
+    <button id="btnHuntLoudest" class="ghost" disabled title="Hunts whatever the robot has heard loudest in the last 30 seconds.">Hunt the loudest</button>
+    <button id="btnHuntStop" class="ghost" disabled>Stop</button>
+    <button id="btnSound" class="ghost" disabled title="The robot's buzzer ticks in time with the sweep on its screen. It makes no sound at any other time.">Sound</button>
+  </div>
+  <div id="huntBody" style="margin-top:10px">
+    <div class="sub">
+      Pick a device in the list below, or hunt whatever is loudest. The robot's screen becomes a
+      sweeping scope with one contact, and both the sweep and the ticking speed up as the signal
+      gets stronger.
+    </div>
+  </div>
+  <div class="sub" style="margin-top:10px">
+    What this is and is not: the robot has one antenna, so it knows how <b>loud</b> a device is
+    and nothing about how far away or which way. A camera behind plasterboard two metres off
+    reads quieter than one across an open room. The way to use it is to walk, watch which way the
+    number moves, and turn round when it falls. If the robot stops hearing the device it says
+    <b>LOST</b> and goes silent rather than keeping up a comfortable tick.
+  </div>
+</div>
+
+
+<div class="panel">
+  <h2>Detected devices (<span id="devCount">0</span>)</h2>
+  <div class="row" style="margin-bottom:10px">
+    <!-- Empties the robot's live list so it shows what is in the room now, rather than
+         everything that has drifted past since it was switched on. It destroys nothing: these
+         rows are the radios' working memory and anything still transmitting is back in seconds.
+         The flash history is a different thing and is NOT touched — that one is serial-only. -->
+    <button id="btnClearDevices" class="ghost" disabled
+            title="Empties the live list. Nothing is deleted — anything still transmitting comes straight back. The saved history is untouched.">Clear the list</button>
+  </div>
+  <!-- The LOG. The "Worth a look / Everything" chips that used to sit here folded the old
+       grouped list; the terminal shows every row at once and sorts instead, so they had
+       nothing left to fold. -->
+  <div id="termWrap"><div class="sub">Connect and refresh to see what the robot can hear.</div></div>
+</div>
+
+<div class="panel">
   <h2>What the robot is doing</h2>
   <div id="plainDoing" class="sub">Nothing yet.</div>
 </div>
@@ -284,14 +319,6 @@
 </div>
 
 <div class="panel">
-  <h2>Detected devices (<span id="devCount">0</span>)</h2>
-  <!-- The LOG. The "Worth a look / Everything" chips that used to sit here folded the old
-       grouped list; the terminal shows every row at once and sorts instead, so they had
-       nothing left to fold. -->
-  <div id="termWrap"><div class="sub">Connect and refresh to see what the robot can hear.</div></div>
-</div>
-
-<div class="panel">
   <h2>Network map (<span id="netCount">0</span>)</h2>
   <div class="row">
     <button id="btnStations" class="ghost" disabled>Load the map</button>
@@ -307,29 +334,6 @@
     while its users are perfectly busy on the other band. Devices also change their addresses to
     avoid being followed, so one phone can appear as several, which is marked <i>random</i>.
     Addresses here are never written to the robot's history or to any export.
-  </div>
-</div>
-
-<div class="panel">
-  <h2>Fox hunt</h2>
-  <div class="row">
-    <button id="btnHuntLoudest" class="ghost" disabled title="Hunts whatever the robot has heard loudest in the last 30 seconds.">Hunt the loudest</button>
-    <button id="btnHuntStop" class="ghost" disabled>Stop</button>
-    <button id="btnSound" class="ghost" disabled title="The robot's buzzer ticks in time with the sweep on its screen. It makes no sound at any other time.">Sound</button>
-  </div>
-  <div id="huntBody" style="margin-top:10px">
-    <div class="sub">
-      Pick a device in the list above, or hunt whatever is loudest. The robot's screen becomes a
-      sweeping scope with one contact, and both the sweep and the ticking speed up as the signal
-      gets stronger.
-    </div>
-  </div>
-  <div class="sub" style="margin-top:10px">
-    What this is and is not: the robot has one antenna, so it knows how <b>loud</b> a device is
-    and nothing about how far away or which way. A camera behind plasterboard two metres off
-    reads quieter than one across an open room. The way to use it is to walk, watch which way the
-    number moves, and turn round when it falls. If the robot stops hearing the device it says
-    <b>LOST</b> and goes silent rather than keeping up a comfortable tick.
   </div>
 </div>
 
@@ -424,6 +428,7 @@ function setConnected(on) {
   $('btnSound').disabled = !on;
   $('btnHuntStop').disabled = !on || !huntTarget;
   $('btnStations').disabled = !on;
+  $('btnClearDevices').disabled = !on;
   $('btnPark').disabled = !on;
   // The CSV button stays usable after a disconnect: the rows are already here, and losing the
   // link is no reason to make the owner fetch them again to save what they are looking at.
@@ -732,12 +737,6 @@ let devUptime = 0;        // the robot's millis() as of the last status, for age
 // only has HUNT. Rather than draw three buttons that do nothing, a tap on a row hunts it. The
 // other three are real features we have not built, not decoration we left out.
 const TERM_COLS = ['TIME', 'KIND', 'DEVICE', 'dBm'];
-// Fold a kind once it has this many rows. Below it a fold costs a tap and reveals nothing.
-const TERM_FOLD_MIN = 3;
-// Which kinds the owner has opened. A Set rather than a redraw flag, so a group stays open across
-// the ten-second refresh -- a fold that snapped shut under your thumb every refresh would be
-// worse than no fold.
-const termOpen = new Set();
 let termSort = 0, termDir = 1;     // 0 TIME, 1 KIND, 2 DEVICE, 3 dBm; dir 1 = first tap's order
 
 // Upstream colours each row's kind badge by detection type. Ours follows the robot's own grading
@@ -830,9 +829,9 @@ function drawTerminal(rows) {
     e.textContent = 'NOTHING IN THE TABLE YET';
     body.append(e);
   }
-  const termRow = (d, indent) => {
+  const termRow = (d) => {
     const row = document.createElement('button');
-    row.className = 'trow' + (stillHere(d) ? '' : ' gone') + (indent ? ' sub' : '');
+    row.className = 'trow' + (stillHere(d) ? '' : ' gone');
     row.style.gridTemplateColumns = grid;
     row.title = d.a + '  ·  ' + (d.c || '') + '  ·  tap to hunt';
 
@@ -849,10 +848,7 @@ function drawTerminal(rows) {
     bdg.className = 'bdg';
     bdg.style.background = termKindColor(d);
     cells[1].className += ' kind';
-    // Inside a fold the kind is already on the header, so the row spends that width on its name
-    // instead -- which is where the tail of the address has to fit.
-    cells[1].append(bdg);
-    if (!indent) cells[1].append(document.createTextNode(String(d.t)));
+    cells[1].append(bdg, document.createTextNode(String(d.t)));
 
     // The name shortens, the count does not. Upstream cuts the name to fit and keeps the x5,
     // because a row that says "IPC-HQ" is still useful while one that says "IPC-H…" with the
@@ -894,84 +890,8 @@ function drawTerminal(rows) {
     return row;
   };
 
-  // FOLDING, BY KIND AND ONLY BY KIND.
-  //
-  // The owner asked whether the personal Apple rows could collapse, with the one being followed
-  // shown and its older addresses tucked underneath -- and asked, in the same breath, whether the
-  // robot would mistake somebody else's phone for a rotation. It would.
-  //
-  // The evidence is this project's own, measured 2026-12-04: four Apple devices were heard at
-  // -32, -33, -44 and -47 dBm at the same moment, and a SINGLE STATIONARY PHONE swings 12 dB on
-  // its own. Signal strength therefore cannot separate "my phone's previous address" from "the
-  // neighbour's phone", and Find My addresses rotate every quarter hour, so there is always a
-  // queue of candidates. Merging them would file strangers under the owner's phone, silently, in
-  // a list read as fact.
-  //
-  // The hunt is allowed to guess at this because it ASKS, about one device, for one hunt. A list
-  // that decided it for everything, permanently, with nobody checking, is a different thing.
-  //
-  // So the fold groups by KIND, which claims only that several devices are of a kind -- true by
-  // construction, since the kind is what the classifier decided. "PERSONAL - 7 devices" says
-  // nothing about whose they are, and the rows underneath stay separate devices.
-  const folded = (() => {
-    const by = new Map();
-    for (const d of termSorted(rows)) {
-      if (!by.has(d.t)) by.set(d.t, []);
-      by.get(d.t).push(d);
-    }
-    return by;
-  })();
+  for (const d of termSorted(rows)) body.append(termRow(d));
 
-  for (const [kind, list] of folded) {
-    // A kind with only a couple of rows is not clutter, and hiding it behind a fold would cost a
-    // tap to learn nothing. Those stay flat.
-    if (list.length < TERM_FOLD_MIN) {
-      for (const d of list) body.append(termRow(d, false));
-      continue;
-    }
-    const open = termOpen.has(kind);
-    const head = document.createElement('button');
-    head.className = 'trow fold';
-    head.style.gridTemplateColumns = grid;
-
-    const c0 = document.createElement('span');
-    c0.className = 'c';
-    c0.textContent = open ? '▾' : '▸';
-
-    const c1 = document.createElement('span');
-    c1.className = 'c kind';
-    const bdg = document.createElement('span');
-    bdg.className = 'bdg';
-    bdg.style.background = termKindColor(list[0]);
-    c1.append(bdg, document.createTextNode(kind));
-
-    const c2 = document.createElement('span');
-    c2.className = 'c';
-    const near = list.filter(stillHere).length;
-    c2.textContent = list.length + ' devices' + (near < list.length ? ', ' + near + ' still here' : '');
-
-    // The strongest of them, so a folded group still reports the nearest thing inside it. It is
-    // one device's reading, not a summary of the group, and it is the only one that matters for
-    // "is any of this close".
-    const best = list.reduce((a, b) => (b.r > a.r ? b : a));
-    const c3 = document.createElement('span');
-    c3.className = 'c dbm';
-    const bars = document.createElement('span');
-    bars.className = 'bars';
-    bars.textContent = termBars(best.r);
-    c3.append(bars, document.createTextNode(String(best.r)));
-
-    head.append(c0, c1, c2, c3);
-    head.title = kind + ': ' + list.length + ' separate devices. They are grouped because they ' +
-                 'are the same KIND of thing — not because the robot thinks they are the same ' +
-                 'device.';
-    head.addEventListener('click', () => {
-      if (open) termOpen.delete(kind); else termOpen.add(kind);
-      drawTerminal(devRows);
-    });
-    body.append(head);
-    if (open) for (const d of list) body.append(termRow(d, true));
-  }
   box.append(body);
 
   // Upstream's rule: time order is the live log and says so with a blinking cursor; any other
@@ -1421,7 +1341,7 @@ function renderHunt() {
   $('btnHuntStop').disabled = !chCmd || !huntTarget;
 
   if (!huntTarget) {
-    huntIdle('Pick a device in the list above, or hunt whatever is loudest. The robot’s ' +
+    huntIdle('Pick a device in the list below, or hunt whatever is loudest. The robot’s ' +
              'screen becomes a sweeping scope with one contact, and both the sweep and the ' +
              'ticking speed up as the signal gets stronger.');
     return;
@@ -1948,6 +1868,21 @@ $('tabBtnAdv').addEventListener('click', () => showView(false));
 $('btnStations').addEventListener('click', async () => {
   try { await send('get_stations'); }
   catch (err) { log('network map failed: ' + err.message, 'err'); }
+});
+
+// Empty the live list. No "are you sure": nothing is destroyed, the radios refill it within
+// seconds, and a confirmation on a harmless action is how people learn to click through the one
+// that matters. The robot refuses while a hunt is running and says why -- that answer is shown
+// as it comes back rather than second-guessed here.
+$('btnClearDevices').addEventListener('click', async () => {
+  try {
+    const r = await send('clear_devices');
+    log('cleared the list' + (r && typeof r.was === 'number' ? ' (' + r.was + ' rows)' : ''));
+    renderDevices([]);          // so the page empties now, not at the next refresh
+    await send('get_devices');  // and refills with whatever is still talking
+  } catch (err) {
+    log('clear failed: ' + err.message, 'warn');
+  }
 });
 
 let parkCh = 0;
