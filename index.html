@@ -22,6 +22,8 @@
     --bg: #11131a; --panel: #1a1d27; --line: #2a2f3d;
     --ink: #e8eaf0; --dim: #9aa2b4;
     --ok: #4ade80; --wary: #fbbf24; --alarm: #f87171; --accent: #60a5fa;
+/* TERMINAL MODE, after SquachWatch's LOG window: purple frame, cyan text, striped rows. */
+--term-frame: #7c5cff; --term-ink: #5eead4; --term-zeb: #15171f; --term-band: #1d2130;
   }
   * { box-sizing: border-box; }
   body {
@@ -115,6 +117,46 @@
      everything else folded away behind a count. Rows are two lines rather than seven columns
      because the screen this is read on is a phone. */
   .devhead { color: var(--dim); font-size: 13px; margin-bottom: 8px; }
+
+/* ---- TERMINAL MODE -------------------------------------------------------------------------
+   SquachWatch's LOG window, as closely as a web page can hold it: one line per device, striped
+   rows, headings that sort, a colour badge per kind, three bars and a number for strength, and
+   the repeat count as x5. Monospace throughout -- the columns only line up if every digit is the
+   same width, which is the whole reason that screen is readable at a glance. */
+.term { border: 1px solid var(--term-frame); border-radius: 8px; overflow: hidden;
+        font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+.termbar { background: var(--term-frame); color: #0b0d13; font-size: 12px; font-weight: 700;
+           letter-spacing: .06em; padding: 4px 8px; display: flex; justify-content: space-between;
+           gap: 8px; }
+.termhead { display: grid; background: #0d0f16; border-bottom: 1px solid var(--line); }
+.termhead button { background: none; border: 0; border-right: 1px solid var(--line);
+                   color: var(--dim); font: inherit; font-size: 11px; letter-spacing: .08em;
+                   padding: 5px 6px; text-align: left; cursor: pointer; min-height: 0;
+                   white-space: nowrap; overflow: hidden; }
+.termhead button:last-child { border-right: 0; text-align: right; }
+.termhead button.on { color: #0b0d13; background: var(--term-ink); font-weight: 700; }
+.termrows { max-height: 60vh; overflow-y: auto; }
+.trow { display: grid; align-items: center; font-size: 12px; padding: 3px 0;
+        border: 0; background: none; width: 100%; text-align: left; color: var(--ink);
+        cursor: pointer; min-height: 0; font-family: inherit; }
+.trow:nth-child(even) { background: var(--term-zeb); }
+.trow.gone { color: #5b6377; }          /* not heard lately: upstream dims these, it does not hide them */
+.trow .c { padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trow .band { background: var(--term-band); }   /* the column the list is sorted by */
+.trow .kind { font-weight: 700; letter-spacing: .04em; }
+.trow .bdg { display: inline-block; width: 3px; height: 11px; margin-right: 5px;
+             vertical-align: -1px; border-radius: 1px; }
+.trow .x { color: #6b7488; margin-left: 5px; }
+.trow .devcell { display: flex; align-items: baseline; min-width: 0; }
+.trow .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.trow .x { flex: none; }
+.trow .dbm { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bars { display: inline-block; margin-right: 5px; letter-spacing: -1px; }
+.termfoot { background: #0d0f16; border-top: 1px solid var(--line); color: var(--dim);
+            font-size: 11px; padding: 4px 8px; letter-spacing: .06em; }
+.cursor { display: inline-block; width: 7px; height: 12px; background: var(--term-ink);
+          vertical-align: -2px; animation: blink 1s steps(2, start) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
   /* minmax(0,1fr), not 1fr: a grid track sized 1fr still refuses to shrink below its contents'
      minimum width, and a row of monospace address + hits + age is wide. On a phone that pushed
      the whole page sideways and clipped the right-hand edge of every panel. */
@@ -237,11 +279,10 @@
 
 <div class="panel">
   <h2>Detected devices (<span id="devCount">0</span>)</h2>
-  <div class="row" style="margin-bottom:10px">
-    <button id="chipWorth" class="chip" aria-pressed="true">Worth a look</button>
-    <button id="chipAll" class="chip" aria-pressed="false">Everything</button>
-  </div>
-  <div id="devWrap"><div class="sub">Connect and refresh to see what the robot can hear.</div></div>
+  <!-- The LOG. The "Worth a look / Everything" chips that used to sit here folded the old
+       grouped list; the terminal shows every row at once and sorts instead, so they had
+       nothing left to fold. -->
+  <div id="termWrap"><div class="sub">Connect and refresh to see what the robot can hear.</div></div>
 </div>
 
 <div class="panel">
@@ -660,90 +701,188 @@ const RWHY = [
 ];
 
 let devRows   = [];
-let devAll    = false;    // the "Everything" chip: every group open, nothing folded
 let devUptime = 0;        // the robot's millis() as of the last status, for ages
 
-function devAge(d) {
-  // The robot stamps `ls` in its own uptime, so an age needs a reference point from the same
-  // clock. Status arrives every second, which is as precise as "3s ago" needs to be. With no
-  // status yet, the age is simply not claimed.
-  if (!devUptime || typeof d.ls !== 'number') return '';
-  const ms = devUptime - d.ls;
-  if (ms < 0) return '';
-  if (ms < 2000) return 'just now';
-  if (ms < 90000) return Math.round(ms / 1000) + 's ago';
-  return Math.round(ms / 60000) + 'm ago';
+// ---- TERMINAL MODE ----------------------------------------------------------------------------
+//
+// SquachWatch's LOG window, rebuilt here from reference/ (src/ui_terminal.inc, picked there as
+// lab B16). What is copied, and why each part earns its place:
+//
+//   TIME KIND DEVICE dBm, and the headings sort. Tap one to sort by it, tap again to flip. The
+//   heading in charge is lit and its column is banded down the list, so you can see what you are
+//   looking at without reading the header back.
+//
+//   ONE LINE PER DEVICE, not per sighting. A device coming back updates its row and shows x5
+//   instead of printing a second line. That is what keeps the list readable in a busy room, and
+//   it is also what our device table already does, so the two agree.
+//
+//   TIME IS WHEN IT WAS FIRST HEARD, newest at the bottom in time order -- a log that grows
+//   downward, the way a terminal does.
+//
+//   THE NAME IT GOES BY: what it called itself, else who made it, else the tail of its address.
+//   Upstream's tmName(), including the uppercase.
+//
+// What is NOT copied: upstream's row menu offers WATCH / HUNT / INFO / IGNORE, and this robot
+// only has HUNT. Rather than draw three buttons that do nothing, a tap on a row hunts it. The
+// other three are real features we have not built, not decoration we left out.
+const TERM_COLS = ['TIME', 'KIND', 'DEVICE', 'dBm'];
+let termSort = 0, termDir = 1;     // 0 TIME, 1 KIND, 2 DEVICE, 3 dBm; dir 1 = first tap's order
+
+// Upstream colours each row's kind badge by detection type. Ours follows the robot's own grading
+// where it has one, because that is the fact this firmware is surest about -- an ALARM row is red
+// because the robot would pull a scared face at it, not because of a palette.
+function termKindColor(d) {
+  if (d.w === 2) return 'var(--alarm)';
+  if (d.w === 1) return 'var(--wary)';
+  if (d.y === 5 || d.y === 4) return 'var(--wary)';   // it reacted a moment ago: still that kind
+  return 'var(--term-ink)';
 }
 
-function devRow(d) {
-  const el = document.createElement('div');
-  el.className = 'dev';
+// What the row calls itself. Upstream's order exactly: its own name, else the vendor guess, else
+// the last three bytes of its address.
+function termName(d) {
+  const s = d.n ? d.n : (d.vn ? d.vn : String(d.a || '').slice(-8));
+  return s.toUpperCase();
+}
 
-  const left = document.createElement('div');
-  const l1   = document.createElement('div');
-  l1.className = 'l1';
+// HH:MM for when this device was first heard. The robot sends uptime milliseconds, so the clock
+// comes from the phone: firstSeen is (up - fs) milliseconds ago. That is the phone's idea of the
+// time, which is the only wall clock this page has, and it is right to within the link's lag.
+function termTime(d) {
+  if (typeof d.fs !== 'number' || !devUptime) return '--:--';
+  const t = new Date(Date.now() - Math.max(0, devUptime - d.fs));
+  return String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0');
+}
 
-  const lvl  = d.w === 2 ? 'ALARM' : d.w === 1 ? 'WARY' : 'NONE';
-  const pill = document.createElement('span');
-  pill.className = 'pill ' + lvl;
-  pill.textContent = lvl === 'NONE' ? (d.c || '').replace(' CONF', '') || '—' : lvl;
-  pill.title = lvl === 'NONE'
-    ? 'The robot would not pull a face at this: ' + (RWHY[d.y] || 'no reason given')
-    : 'The robot grades this ' + lvl.toLowerCase() + ' right now';
-  l1.append(pill);
+// Three bars, on upstream's thresholds.
+function termBars(r) {
+  const lv = r > -62 ? 3 : r > -74 ? 2 : 1;
+  let s = '';
+  for (let i = 0; i < 3; i++) s += i < lv ? '▍' : '▏';
+  return s;
+}
 
-  const t = document.createElement('span');
-  t.className = 't';
-  t.textContent = d.t;                       // textContent, never innerHTML: device-supplied
-  l1.append(t);
+function termSorted(rows) {
+  const out = rows.slice();
+  const by = {
+    0: (a, b) => (a.fs || 0) - (b.fs || 0),           // oldest first: the newest lands at the bottom
+    1: (a, b) => String(a.t).localeCompare(String(b.t)),
+    2: (a, b) => termName(a).localeCompare(termName(b)),
+    3: (a, b) => (b.r || -127) - (a.r || -127),
+  }[termSort];
+  out.sort((a, b) => by(a, b) * (termSort === 0 ? 1 : termDir) || (a.fs || 0) - (b.fs || 0));
+  if (termSort === 0 && termDir < 0) out.reverse();
+  return out;
+}
 
-  if (d.n) {
+function drawTerminal(rows) {
+  const wrap = $('termWrap');
+  if (!wrap) return;
+  wrap.innerHTML = '';
+
+  const box = document.createElement('div');
+  box.className = 'term';
+
+  const bar = document.createElement('div');
+  bar.className = 'termbar';
+  const bl = document.createElement('span');
+  bl.textContent = 'LOG';
+  const br = document.createElement('span');
+  br.textContent = rows.length + (rows.length === 1 ? ' DEVICE' : ' DEVICES');
+  bar.append(bl, br);
+  box.append(bar);
+
+  // Column widths, shared by the headings and every row, so they line up.
+  const grid = '52px 88px 1fr 74px';
+
+  const head = document.createElement('div');
+  head.className = 'termhead';
+  head.style.gridTemplateColumns = grid;
+  TERM_COLS.forEach((label, i) => {
+    const b = document.createElement('button');
+    b.textContent = label + (termSort === i ? (termDir > 0 ? ' ▾' : ' ▴') : '');
+    if (termSort === i) b.className = 'on';
+    b.addEventListener('click', () => {
+      if (termSort === i) termDir = -termDir; else { termSort = i; termDir = 1; }
+      drawTerminal(devRows);
+    });
+    head.append(b);
+  });
+  box.append(head);
+
+  const body = document.createElement('div');
+  body.className = 'termrows';
+  if (!rows.length) {
+    const e = document.createElement('div');
+    e.className = 'termfoot';
+    e.textContent = 'NOTHING IN THE TABLE YET';
+    body.append(e);
+  }
+  for (const d of termSorted(rows)) {
+    const row = document.createElement('button');
+    row.className = 'trow' + (stillHere(d) ? '' : ' gone');
+    row.style.gridTemplateColumns = grid;
+    row.title = d.a + '  ·  ' + (d.c || '') + '  ·  tap to hunt';
+
+    const cells = [];
+    for (let i = 0; i < 4; i++) {
+      const c = document.createElement('span');
+      c.className = 'c' + (termSort === i ? ' band' : '');
+      cells.push(c);
+    }
+
+    cells[0].textContent = termTime(d);
+
+    const bdg = document.createElement('span');
+    bdg.className = 'bdg';
+    bdg.style.background = termKindColor(d);
+    cells[1].className += ' kind';
+    cells[1].append(bdg, document.createTextNode(String(d.t)));
+
+    // The name shortens, the count does not. Upstream cuts the name to fit and keeps the x5,
+    // because a row that says "IPC-HQ" is still useful while one that says "IPC-H…" with the
+    // count lost has thrown away the more interesting half.
+    cells[2].className += ' devcell';
     const nm = document.createElement('span');
     nm.className = 'nm';
-    nm.textContent = '"' + d.n + '"';
-    l1.append(nm);
+    nm.textContent = termName(d);               // textContent: device-supplied, never innerHTML
+    cells[2].append(nm);
+    if (d.h > 1) {
+      const x = document.createElement('span');
+      x.className = 'x';
+      x.textContent = 'x' + (d.h > 999 ? 999 : d.h);
+      cells[2].append(x);
+    }
+
+    cells[3].className += ' dbm';
+    const bars = document.createElement('span');
+    bars.className = 'bars';
+    bars.textContent = termBars(d.r);
+    cells[3].append(bars, document.createTextNode(String(d.r)));
+
+    row.append(...cells);
+    row.addEventListener('click', () => startHunt({ a: d.a, b: d.b }));
+    body.append(row);
   }
-  left.append(l1);
+  box.append(body);
 
-  const l2 = document.createElement('div');
-  l2.className = 'l2 mono';
-  const bits = [d.a, d.h + (d.h === 1 ? ' hit' : ' hits')];
-  const age = devAge(d);
-  if (age) bits.push(age);
-  if (d.b === 1) bits.push('Wi-Fi ch ' + d.ch);
-  if (d.w === 0 && RWHY[d.y]) bits.push(RWHY[d.y]);
-  l2.textContent = bits.join('  ·  ');
-  left.append(l2);
-  el.append(left);
-
-  const r = document.createElement('div');
-  r.className = 'devr ' + (d.r >= -65 ? 'near' : d.r < -85 ? 'far' : '');
-  r.innerHTML = '<small></small>';
-  r.prepend(document.createTextNode(String(d.r)));
-  r.querySelector('small').textContent = ' dBm';
-  el.append(r);
-
-  // One tap to hunt this row. The address goes back to the robot exactly as it came, and the
-  // robot looks it up again rather than trusting it -- by the time a thumb arrives the device
-  // may have gone quiet and been dropped from the table.
-  const bHunt = document.createElement('button');
-  bHunt.className = 'ghost';
-  bHunt.textContent = 'Hunt';
-  bHunt.disabled = !chCmd;
-  bHunt.addEventListener('click', () => startHunt({ a: d.a, b: d.b }));
-  el.append(bHunt);
-  return el;
+  // Upstream's rule: time order is the live log and says so with a blinking cursor; any other
+  // order is a snapshot and names itself, so a list that has stopped growing is never mistaken
+  // for a quiet room.
+  const foot = document.createElement('div');
+  foot.className = 'termfoot';
+  if (termSort === 0 && termDir > 0) {
+    foot.textContent = 'LIVE ';
+    foot.append(Object.assign(document.createElement('span'), { className: 'cursor' }));
+  } else {
+    foot.textContent = 'SORTED BY ' + TERM_COLS[termSort].toUpperCase() +
+                       (termDir > 0 ? '' : ' (REVERSED)') + ' — TAP TIME FOR THE LIVE LOG';
+  }
+  box.append(foot);
+  wrap.append(box);
 }
 
-// Loudest first inside every group. Not nearest: see the fox hunt's note.
-const byLoudness = (a, b) => b.r - a.r;
 
-// In the top group the robot's verdict outranks loudness: an Alarm at -45 dBm belongs above a
-// Wary at -43, because the first line of this page should be the worst thing in the room rather
-// than the nearest. A device inside its cooldown is ranked as though it had reacted, which is
-// what it did -- a moment ago.
-const rank = (d) => (d.w > 0 ? d.w : (d.y === 5 ? 2 : d.y === 4 ? 1 : 0));
-const byVerdict = (a, b) => (rank(b) - rank(a)) || (b.r - a.r);
 
 function renderDevices(rows) {
   devRows = Array.isArray(rows) ? rows.slice() : [];
@@ -752,66 +891,10 @@ function renderDevices(rows) {
 
 function drawDevices() {
   const rows = devRows;
-  drawOverview();            // same rows, said in sentences, one tab across
+  drawOverview();            // the same rows, said in sentences, one tab across
+  drawTerminal(rows);        // and here, as SquachWatch's LOG
   $('devCount').textContent = rows.length;
-  const wrap = $('devWrap');
-  wrap.innerHTML = '';
-  if (!rows.length) {
-    wrap.innerHTML = '<div class="sub">Nothing in the table yet.</div>';
-    return;
-  }
-
-  // The robot reacts to these, or would if it had not just done so. Cooldown reasons stay in the
-  // top group on purpose: a camera the robot shouted about twenty seconds ago is still a camera,
-  // and filing it under background because the face already played would be the page hiding the
-  // very thing the owner came to look at.
-  const hot  = rows.filter((d) => d.w > 0 || d.y === 4 || d.y === 5).sort(byVerdict);
-  const rest = rows.filter((d) => !(d.w > 0 || d.y === 4 || d.y === 5));
-
-  // Close enough to be in the room, even though the robot does not react to it. An iBeacon on the
-  // desk belongs on screen; the same beacon three floors away does not.
-  const near = rest.filter((d) => d.r >= -70).sort(byLoudness);
-  const far  = rest.filter((d) => d.r < -70);
-
-  const head = document.createElement('div');
-  head.className = 'devhead';
-  const shown = hot.length + near.length;
-  head.textContent = hot.length
-    ? hot.length + ' the robot reacts to, ' + near.length + ' more close by, ' +
-      far.length + ' further off'
-    : 'Nothing the robot reacts to. ' + near.length + ' close by, ' + far.length + ' further off';
-  wrap.append(head);
-
-  if (hot.length) wrap.append(section('The robot reacts to these', hot, true));
-  if (near.length) {
-    wrap.append(section('Close by, but nothing the robot reacts to', near, shown <= 14));
-  }
-
-  // Everything else, by category, so the count is the message: "IBEACON 68" says what those 68
-  // rows would have said, in one line.
-  if (far.length) {
-    const byType = new Map();
-    for (const d of far) {
-      if (!byType.has(d.t)) byType.set(d.t, []);
-      byType.get(d.t).push(d);
-    }
-    const groups = [...byType.entries()].sort((a, b) => b[1].length - a[1].length);
-    const box = document.createElement('div');
-    box.className = 'groups';
-    const lead = document.createElement('div');
-    lead.className = 'devhead';
-    lead.textContent = 'Further off — ' + far.length + ' device' + (far.length === 1 ? '' : 's') +
-                       ' in ' + groups.length + ' categor' + (groups.length === 1 ? 'y' : 'ies') +
-                       '. Nothing here is close enough for the robot to react to it.';
-    box.append(lead);
-    for (const [type, list] of groups) {
-      list.sort(byLoudness);
-      box.append(section(type, list, devAll, list.length + ' · loudest ' + list[0].r + ' dBm'));
-    }
-    wrap.append(box);
-  }
 }
-
 // ---- the Overview tab -------------------------------------------------------------------------
 //
 // Everything here is a translation of data the Advanced tab already shows. It adds no new facts
@@ -1023,43 +1106,6 @@ function plainCard(d, hot) {
     el.append(b);
   }
   return el;
-}
-
-// One collapsible group. `open` decides the initial state only -- once the owner has opened or
-// shut one by hand it stays that way until the next draw.
-function section(title, list, open, note) {
-  const d = document.createElement('details');
-  d.className = 'grp';
-  d.open = !!open || devAll;
-
-  const s = document.createElement('summary');
-  const b = document.createElement('b');
-  b.textContent = title;                       // a category name, or our own heading
-  s.append(b);
-  const n = document.createElement('span');
-  n.className = 'n';
-  n.textContent = note || String(list.length);
-  s.append(n);
-  d.append(s);
-
-  // A cap, because 68 rows of beacon is 68 rows whether or not anyone reads them, and this runs
-  // on a phone. The button says how many are behind it rather than trimming silently.
-  const CAP = 25;
-  const body = document.createElement('div');
-  for (const row of list.slice(0, CAP)) body.append(devRow(row));
-  if (list.length > CAP) {
-    const more = document.createElement('button');
-    more.className = 'ghost';
-    more.style.marginTop = '8px';
-    more.textContent = 'Show the other ' + (list.length - CAP);
-    more.addEventListener('click', () => {
-      for (const row of list.slice(CAP)) body.insertBefore(devRow(row), more);
-      more.remove();
-    });
-    body.append(more);
-  }
-  d.append(body);
-  return d;
 }
 
 // ---- the network map ------------------------------------------------------------------------
@@ -1701,17 +1747,6 @@ for (const name of FACES) {
   });
   $('faces').append(b);
 }
-
-// Wrapped rather than passed straight in: addEventListener hands the listener a click Event, and
-// an Event object is truthy, so `connect` on its own would make every press the wide scan.
-// The two device-list chips. "Everything" only opens every group -- it does not fetch anything
-// more, because the page already holds every row the robot sent.
-function setDevFilter(all) {
-  devAll = all;
-  $('chipWorth').setAttribute('aria-pressed', all ? 'false' : 'true');
-  $('chipAll').setAttribute('aria-pressed', all ? 'true' : 'false');
-  drawDevices();
-}
 // ---- the two views --------------------------------------------------------------------------
 // Plain hidden/shown rather than a router or a hash: this page is one file served off a BLE
 // device to one phone, and the back button belongs to Bluefy, not to us.
@@ -1744,8 +1779,6 @@ $('btnSwapNo').addEventListener('click',  () => answerSwap(false));
 $('tabBtnSimple').addEventListener('click', () => showView(true));
 $('tabBtnAdv').addEventListener('click', () => showView(false));
 
-$('chipWorth').addEventListener('click', () => setDevFilter(false));
-$('chipAll').addEventListener('click', () => setDevFilter(true));
 
 // The network map. Loading it is a bulk fetch like the device list; parking cycles the sniffer
 // through the three non-overlapping channels and back to hopping, which is the only thing that
