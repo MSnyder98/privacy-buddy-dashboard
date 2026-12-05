@@ -150,6 +150,7 @@
 .trow .devcell { display: flex; align-items: baseline; min-width: 0; }
 .trow .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .trow .x { flex: none; }
+.trow .tail { flex: none; color: #6b7488; margin-left: 5px; }
 .trow .dbm { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bars { display: inline-block; margin-right: 5px; letter-spacing: -1px; }
 .termfoot { background: #0d0f16; border-top: 1px solid var(--line); color: var(--dim);
@@ -847,6 +848,20 @@ function drawTerminal(rows) {
     nm.className = 'nm';
     nm.textContent = termName(d);               // textContent: device-supplied, never innerHTML
     cells[2].append(nm);
+
+    // A ROW NAMED AFTER ITS MAKER IS NOT A NAME. Upstream falls back to the vendor, so three
+    // Ring cameras all read "RING" and cannot be told apart -- which is exactly the question the
+    // owner asked when their SquachWatch showed several and they could not say whether it was
+    // one camera seen three times or three cameras.
+    //
+    // So a vendor-derived label carries the tail of its address. Devices that chose their own
+    // name do not need it, and a row already showing its address does not repeat it.
+    if (!d.n && d.vn) {
+      const tail = document.createElement('span');
+      tail.className = 'tail';
+      tail.textContent = String(d.a || '').slice(-8).toUpperCase();
+      cells[2].append(tail);
+    }
     if (d.h > 1) {
       const x = document.createElement('span');
       x.className = 'x';
