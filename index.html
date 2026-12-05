@@ -1368,6 +1368,39 @@ function renderHunt() {
   meter.append(fill);
   body.append(meter);
 
+  // IS THAT NUMBER A READING, OR A GUESS?
+  //
+  // The robot never holds a stale value: a target it has not heard for HUNT_QUIET_MS decays about
+  // 10 dB a second toward the floor, deliberately, so a hunt cannot keep saying "warm" at a device
+  // that has left. The firmware has been careful about this from the start.
+  //
+  // This page then showed only the smoothed number, which undid that care. A phone that stops
+  // advertising reads the same as a phone that walked away -- both slide toward -95 and sit there,
+  // and nothing on screen said which had happened. The owner saw exactly this: a tracked iPhone
+  // that "dropped to almost a constant -90" when its AirPods connected. A device going quiet and a
+  // device going far are not the same fact, and a tool for finding things must not blur them.
+  //
+  // So the strength is labelled: measured while the sightings are arriving, fading once they stop,
+  // with the last real reading kept beside it.
+  if (!lost) {
+    const quiet = typeof v.q === 'number' ? v.q : 0;
+    const fresh = quiet <= 2500;            // HUNT_QUIET_MS: the firmware's own patience
+    const note  = document.createElement('div');
+    note.className = 'sub';
+    note.style.marginTop = '6px';
+    if (fresh) {
+      note.textContent = 'measured — heard ' +
+                         (quiet < 1000 ? 'just now' : Math.round(quiet / 1000) + ' s ago');
+    } else {
+      note.style.color = 'var(--wary)';
+      note.textContent = 'fading — not heard for ' + Math.round(quiet / 1000) + ' s. ' +
+                         'This number is sliding toward the floor, not a reading. ' +
+                         'Last real one: ' + v.rr + ' dBm. A device that stops talking looks ' +
+                         'the same as one that moved away.';
+    }
+    body.append(note);
+  }
+
   const row = document.createElement('div');
   row.className = 'huntrow';
 
