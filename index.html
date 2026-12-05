@@ -1398,6 +1398,27 @@ function renderHunt() {
                          'Last real one: ' + v.rr + ' dBm. A device that stops talking looks ' +
                          'the same as one that moved away.';
     }
+    // A SLOW DEVICE IS NOT A DISTANT ONE, and this is where that gets confusing. The robot's
+    // patience is sized to how often the target speaks, but it caps at 12 s -- a hunt that sat
+    // quiet for a minute before admitting anything would be useless for finding things. A
+    // rotating Find My address speaks every 12-20 s, measured here on 2026-12-04, so it spends
+    // most of its life past that cap with the reading on the floor between sightings.
+    //
+    // That is not a fault to hide: it is the reason the number sags, and saying so is the
+    // difference between a tool that looks broken and one the owner can work with.
+    if (typeof v.gap === 'number' && v.gap > 0) {
+      const every = document.createElement('div');
+      every.className = 'sub';
+      every.style.marginTop = '4px';
+      const secs = (v.gap / 1000);
+      every.textContent = 'speaks about every ' +
+                          (secs < 1 ? (v.gap + ' ms') : secs.toFixed(1) + ' s') +
+                          (v.gap > 10000
+                            ? ' — slower than the robot can hold a reading, so expect it to sag ' +
+                              'between sightings. Watch the peaks, not the number between them.'
+                            : '');
+      body.append(every);
+    }
     body.append(note);
   }
 
