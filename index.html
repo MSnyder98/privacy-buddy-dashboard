@@ -167,6 +167,20 @@
   <div id="freshness" class="sub" style="margin:10px 0 0"></div>
 </div>
 
+<!-- "It went quiet. Phones change their ID. A new (iPhone?) turned up at -52 dBm. Follow it?"
+     Above the tabs, because it is a question with a short life: the offer lapses the moment the
+     target speaks again, and burying it one tab across would mean missing it. The robot never
+     answers this itself -- deciding two addresses are one device is deciding two identities are
+     one person, which is the judgement this thing exists to notice other people making. -->
+<div id="swapAsk" class="panel" hidden style="border-color:var(--wary)">
+  <h2>It went quiet</h2>
+  <div id="swapText" class="sub"></div>
+  <div class="row">
+    <button id="btnSwapYes">Follow it</button>
+    <button id="btnSwapNo" class="ghost">No</button>
+  </div>
+</div>
+
 <!-- Two views, because this page grew out of debugging and reads like it. The owner asked for
      "a separate tab with advanced features and then the normal tab where it would show useful
      information". Overview answers one question -- is anything worth my attention right now --
@@ -398,6 +412,30 @@ const STAT_FIELDS = [
 // The reaction count is the one number kept, because "it has reacted 3 times" is a fact about the
 // person's own day. Switched-off categories are named too: a robot that has quietly stopped
 // watching for cameras should say so where the simple view can see it.
+// The offer to follow a target that has changed its Bluetooth address.
+//
+// Shown and hidden purely from the robot's status, which arrives about once a second, so the
+// question disappears by itself the moment the offer lapses -- the target speaking again is the
+// commonest ending, and a dialog still sitting there afterwards would be asking about something
+// that has already resolved.
+//
+// What it deliberately does NOT show is the candidate's address. The robot does not send it, and
+// the page would have no use for it: the owner is being asked whether to follow a thing, not
+// handed a stranger's identifier.
+function drawSwapAsk(s) {
+  const box = $('swapAsk');
+  if (!box) return;
+  const on = !!(s && s.swap);
+  box.hidden = !on;
+  if (!on) return;
+  const kind = (s.swapkind && s.swapkind !== '(unnamed)') ? s.swapkind : 'device';
+  $('swapText').textContent =
+    'Phones change their Bluetooth ID every so often, so a hunt can lose one through no fault ' +
+    'of the robot. A new ' + kind + ' turned up at ' + s.swaprssi + ' dBm, around the time this ' +
+    'one went quiet. It may be the same device under a new name — or somebody else entirely. ' +
+    'Follow it?';
+}
+
 function drawDoing(s) {
   const el = $('plainDoing');
   if (!el || !s) return;
@@ -428,6 +466,7 @@ function renderStatus(s) {
   // ended on the robot's own terms -- it times out after ten minutes and gives up after a minute
   // of silence, neither of which this page can predict.
   if (s && 'snd' in s && !!s.snd !== soundOn) { soundOn = !!s.snd; renderSound(); }
+  if (s) drawSwapAsk(s);
   if (s && 'hunt' in s) {
     if (!s.hunt && huntTarget) {
       onHuntEnd({ why: 'ended on the robot' });
@@ -1684,6 +1723,24 @@ function showView(simple) {
   $('tabBtnSimple').setAttribute('aria-selected', simple ? 'true' : 'false');
   $('tabBtnAdv').setAttribute('aria-selected', simple ? 'false' : 'true');
 }
+// Answering the "it changed its ID?" question. The panel hides on the next status either way.
+async function answerSwap(yes) {
+  $('btnSwapYes').disabled = true;
+  $('btnSwapNo').disabled  = true;
+  try {
+    await send('hunt_swap', { yes: yes ? 1 : 0 });
+    log(yes ? 'following the new address' : 'left the hunt where it was');
+  } catch (err) {
+    log('hunt_swap failed: ' + err.message, 'err');
+  } finally {
+    $('btnSwapYes').disabled = false;
+    $('btnSwapNo').disabled  = false;
+    $('swapAsk').hidden = true;
+  }
+}
+$('btnSwapYes').addEventListener('click', () => answerSwap(true));
+$('btnSwapNo').addEventListener('click',  () => answerSwap(false));
+
 $('tabBtnSimple').addEventListener('click', () => showView(true));
 $('tabBtnAdv').addEventListener('click', () => showView(false));
 
