@@ -140,7 +140,12 @@
         border: 0; background: none; width: 100%; text-align: left; color: var(--ink);
         cursor: pointer; min-height: 0; font-family: inherit; }
 .trow:nth-child(even) { background: var(--term-zeb); }
-.trow.gone { color: #5b6377; }          /* not heard lately: upstream dims these, it does not hide them */
+.trow.gone { color: #5b6377; }
+.trow.fold { color: var(--term-ink); font-weight: 700; background: #10131c; }
+.trow.fold .c:first-child { text-align: center; }
+.trow.sub .c:first-child { padding-left: 14px; }
+.trow.sub { background: #0e1016; }
+.trow.sub:nth-child(even) { background: var(--term-zeb); }          /* not heard lately: upstream dims these, it does not hide them */
 .trow .c { padding: 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trow .band { background: var(--term-band); }   /* the column the list is sorted by */
 .trow .kind { font-weight: 700; letter-spacing: .04em; }
@@ -727,6 +732,12 @@ let devUptime = 0;        // the robot's millis() as of the last status, for age
 // only has HUNT. Rather than draw three buttons that do nothing, a tap on a row hunts it. The
 // other three are real features we have not built, not decoration we left out.
 const TERM_COLS = ['TIME', 'KIND', 'DEVICE', 'dBm'];
+// Fold a kind once it has this many rows. Below it a fold costs a tap and reveals nothing.
+const TERM_FOLD_MIN = 3;
+// Which kinds the owner has opened. A Set rather than a redraw flag, so a group stays open across
+// the ten-second refresh -- a fold that snapped shut under your thumb every refresh would be
+// worse than no fold.
+const termOpen = new Set();
 let termSort = 0, termDir = 1;     // 0 TIME, 1 KIND, 2 DEVICE, 3 dBm; dir 1 = first tap's order
 
 // Upstream colours each row's kind badge by detection type. Ours follows the robot's own grading
@@ -819,9 +830,9 @@ function drawTerminal(rows) {
     e.textContent = 'NOTHING IN THE TABLE YET';
     body.append(e);
   }
-  for (const d of termSorted(rows)) {
+  const termRow = (d, indent) => {
     const row = document.createElement('button');
-    row.className = 'trow' + (stillHere(d) ? '' : ' gone');
+    row.className = 'trow' + (stillHere(d) ? '' : ' gone') + (indent ? ' sub' : '');
     row.style.gridTemplateColumns = grid;
     row.title = d.a + '  ·  ' + (d.c || '') + '  ·  tap to hunt';
 
@@ -838,7 +849,10 @@ function drawTerminal(rows) {
     bdg.className = 'bdg';
     bdg.style.background = termKindColor(d);
     cells[1].className += ' kind';
-    cells[1].append(bdg, document.createTextNode(String(d.t)));
+    // Inside a fold the kind is already on the header, so the row spends that width on its name
+    // instead -- which is where the tail of the address has to fit.
+    cells[1].append(bdg);
+    if (!indent) cells[1].append(document.createTextNode(String(d.t)));
 
     // The name shortens, the count does not. Upstream cuts the name to fit and keeps the x5,
     // because a row that says "IPC-HQ" is still useful while one that says "IPC-H…" with the
@@ -859,7 +873,7 @@ function drawTerminal(rows) {
     if (!d.n && d.vn) {
       const tail = document.createElement('span');
       tail.className = 'tail';
-      tail.textContent = String(d.a || '').slice(-8).toUpperCase();
+      tail.textContent = String(d.a || '').slice(-5).toUpperCase();
       cells[2].append(tail);
     }
     if (d.h > 1) {
@@ -877,7 +891,86 @@ function drawTerminal(rows) {
 
     row.append(...cells);
     row.addEventListener('click', () => startHunt({ a: d.a, b: d.b }));
-    body.append(row);
+    return row;
+  };
+
+  // FOLDING, BY KIND AND ONLY BY KIND.
+  //
+  // The owner asked whether the personal Apple rows could collapse, with the one being followed
+  // shown and its older addresses tucked underneath -- and asked, in the same breath, whether the
+  // robot would mistake somebody else's phone for a rotation. It would.
+  //
+  // The evidence is this project's own, measured 2026-12-04: four Apple devices were heard at
+  // -32, -33, -44 and -47 dBm at the same moment, and a SINGLE STATIONARY PHONE swings 12 dB on
+  // its own. Signal strength therefore cannot separate "my phone's previous address" from "the
+  // neighbour's phone", and Find My addresses rotate every quarter hour, so there is always a
+  // queue of candidates. Merging them would file strangers under the owner's phone, silently, in
+  // a list read as fact.
+  //
+  // The hunt is allowed to guess at this because it ASKS, about one device, for one hunt. A list
+  // that decided it for everything, permanently, with nobody checking, is a different thing.
+  //
+  // So the fold groups by KIND, which claims only that several devices are of a kind -- true by
+  // construction, since the kind is what the classifier decided. "PERSONAL - 7 devices" says
+  // nothing about whose they are, and the rows underneath stay separate devices.
+  const folded = (() => {
+    const by = new Map();
+    for (const d of termSorted(rows)) {
+      if (!by.has(d.t)) by.set(d.t, []);
+      by.get(d.t).push(d);
+    }
+    return by;
+  })();
+
+  for (const [kind, list] of folded) {
+    // A kind with only a couple of rows is not clutter, and hiding it behind a fold would cost a
+    // tap to learn nothing. Those stay flat.
+    if (list.length < TERM_FOLD_MIN) {
+      for (const d of list) body.append(termRow(d, false));
+      continue;
+    }
+    const open = termOpen.has(kind);
+    const head = document.createElement('button');
+    head.className = 'trow fold';
+    head.style.gridTemplateColumns = grid;
+
+    const c0 = document.createElement('span');
+    c0.className = 'c';
+    c0.textContent = open ? '▾' : '▸';
+
+    const c1 = document.createElement('span');
+    c1.className = 'c kind';
+    const bdg = document.createElement('span');
+    bdg.className = 'bdg';
+    bdg.style.background = termKindColor(list[0]);
+    c1.append(bdg, document.createTextNode(kind));
+
+    const c2 = document.createElement('span');
+    c2.className = 'c';
+    const near = list.filter(stillHere).length;
+    c2.textContent = list.length + ' devices' + (near < list.length ? ', ' + near + ' still here' : '');
+
+    // The strongest of them, so a folded group still reports the nearest thing inside it. It is
+    // one device's reading, not a summary of the group, and it is the only one that matters for
+    // "is any of this close".
+    const best = list.reduce((a, b) => (b.r > a.r ? b : a));
+    const c3 = document.createElement('span');
+    c3.className = 'c dbm';
+    const bars = document.createElement('span');
+    bars.className = 'bars';
+    bars.textContent = termBars(best.r);
+    c3.append(bars, document.createTextNode(String(best.r)));
+
+    head.append(c0, c1, c2, c3);
+    head.title = kind + ': ' + list.length + ' separate devices. They are grouped because they ' +
+                 'are the same KIND of thing — not because the robot thinks they are the same ' +
+                 'device.';
+    head.addEventListener('click', () => {
+      if (open) termOpen.delete(kind); else termOpen.add(kind);
+      drawTerminal(devRows);
+    });
+    body.append(head);
+    if (open) for (const d of list) body.append(termRow(d, true));
   }
   box.append(body);
 
