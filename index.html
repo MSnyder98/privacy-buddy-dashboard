@@ -1743,9 +1743,27 @@ const REFRESH_MS = 10000;
 let lastDevMs  = 0;
 let refreshing = false;
 
+// WHY THE TWO BELOW EXIST.
+//
+// The refresh loop skips a cycle for four separate reasons -- no link, a request already out, a
+// hunt running, or the browser calling the page hidden. Each is correct on its own. Together they
+// meant that if any one of them ever stuck on, this page stopped asking for devices FOREVER and
+// looked exactly like a quiet room: still connected, buttons still working, list simply empty.
+// That happened on the owner's phone on 2026-12-07 and cost an evening to find, because a page
+// that has stopped asking and a robot that has heard nothing are indistinguishable from the sofa.
+//
+// So: refreshStartedMs bounds how long a single request may hold the flag, and STALE_MS forces a
+// refresh when the list is older than any of those reasons could honestly justify. A silent stall
+// is now a loud one -- drawFreshness() says which reason is in force, rather than implying the
+// air is empty.
+let refreshStartedMs = 0;
+const STUCK_MS = 20000;   // a request this old is lost, whatever its promise thinks
+const STALE_MS = 30000;   // a list this old gets refetched even if a flag says otherwise
+
 async function refresh() {
   if (refreshing) return;
   refreshing = true;
+  refreshStartedMs = Date.now();
   try {
     await send('get_devices');
     lastDevMs = Date.now();
@@ -1765,17 +1783,47 @@ function drawFreshness() {
   const secs = Math.round((Date.now() - lastDevMs) / 1000);
   const when = secs < 5 ? 'just now' : secs < 60 ? secs + 's ago'
              : Math.round(secs / 60) + ' min ago';
-  el.textContent = 'Device list updated ' + when +
-                   (huntTarget ? ' — paused while the hunt runs.' : '. It refreshes by itself.');
+  // Name the reason it is not refreshing. An empty list with no explanation reads as "nothing is
+  // out there", which is the one thing this page must never say when it simply stopped asking.
+  let why;
+  if (!linkUp)                                              why = ' — not connected.';
+  else if (huntTarget)                                      why = ' — paused while the hunt runs.';
+  else if (refreshing)                                      why = ' — waiting for the robot.';
+  else if (typeof document.hidden === 'boolean' && document.hidden)
+                                                            why = ' — paused while in the background.';
+  else                                                      why = '. It refreshes by itself.';
+  el.textContent = 'Device list updated ' + when + why;
 }
 
 setInterval(() => {
   drawFreshness();
-  if (!linkUp || refreshing || huntTarget) return;
-  if (typeof document.hidden === 'boolean' && document.hidden) return;
-  if (Date.now() - lastDevMs < REFRESH_MS) return;
+
+  // A request that has been out this long is not coming back, whatever its promise believes.
+  // Without this the flag below can hold the loop shut for the rest of the session.
+  if (refreshing && refreshStartedMs && Date.now() - refreshStartedMs > STUCK_MS) {
+    log('device request gave up after ' + Math.round(STUCK_MS / 1000) + 's -- retrying', 'warn');
+    refreshing = false;
+  }
+
+  if (!linkUp || refreshing) return;
+
+  // Past STALE_MS the list is old enough that showing it unrefreshed is worse than interrupting
+  // a hunt or waking a backgrounded page. Below it, the ordinary reasons to wait still apply.
+  const age = Date.now() - lastDevMs;
+  if (age <= STALE_MS) {
+    if (huntTarget) return;
+    if (typeof document.hidden === 'boolean' && document.hidden) return;
+    if (age < REFRESH_MS) return;
+  }
   refresh();
 }, 2000);
+
+// Coming back to the page should not mean waiting out the timer. Phones background a tab the
+// moment the screen locks, so without this the first thing the owner sees on waking the phone is
+// a list from whenever they last looked.
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && linkUp && !refreshing) refresh();
+});
 
 // ---- wiring ---------------------------------------------------------------------------------
 
