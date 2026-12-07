@@ -779,7 +779,7 @@ function termSorted(rows) {
     0: (a, b) => (a.fs || 0) - (b.fs || 0),           // oldest first: the newest lands at the bottom
     1: (a, b) => String(a.t).localeCompare(String(b.t)),
     2: (a, b) => termName(a).localeCompare(termName(b)),
-    3: (a, b) => (b.r || -127) - (a.r || -127),
+    3: (a, b) => dbm(b) - dbm(a),
   }[termSort];
   out.sort((a, b) => by(a, b) * (termSort === 0 ? 1 : termDir) || (a.fs || 0) - (b.fs || 0));
   if (termSort === 0 && termDir < 0) out.reverse();
@@ -882,8 +882,8 @@ function drawTerminal(rows) {
     cells[3].className += ' dbm';
     const bars = document.createElement('span');
     bars.className = 'bars';
-    bars.textContent = termBars(d.r);
-    cells[3].append(bars, document.createTextNode(String(d.r)));
+    bars.textContent = termBars(dbm(d));
+    cells[3].append(bars, document.createTextNode(String(dbm(d))));
 
     row.append(...cells);
     row.addEventListener('click', () => startHunt({ a: d.a, b: d.b }));
@@ -974,6 +974,24 @@ const PLAIN = {
 // Distance, in words. The robot only knows how loud something is, which is not the same as how
 // far away it is -- a camera behind a wall reads quieter than a phone across the room -- so the
 // words stay vague on purpose rather than inventing metres.
+// THE SIGNAL NUMBER A PERSON SHOULD SEE.
+//
+// The robot sends three: r is the last packet, m is the closest it has ever been, s is the median
+// of its recent sightings. This returns s, because r alone was misleading -- on 2026-12-07 the
+// owner reported every device reading -90 or worse, and the robot's own table showed those same
+// devices 13 to 22 dB stronger at their best. One BLE packet's RSSI is not a distance: this
+// project measured a 12 dB swing on a stationary phone.
+//
+// m is not the answer either. It is a high-water mark that never decays, so one lucky packet
+// would pin a device at -60 for ever.
+//
+// Falls back to r when s is absent, which covers access points in the network map -- they come
+// from a different record and carry no median. Pigtail, the closest comparable project, draws the
+// same line: smoothed for tracked devices, raw last-packet for APs.
+function dbm(d) {
+  if (!d) return -127;
+  return (typeof d.s === 'number') ? d.s : (typeof d.r === 'number' ? d.r : -127);
+}
 function nearness(r) {
   if (r >= -50) return 'very close';
   if (r >= -65) return 'close';
@@ -1043,7 +1061,7 @@ function drawOverview() {
   // Things the robot does not react to but a person might still want to see, because they are in
   // the room. PERSONAL is excluded by name: phones and earbuds are the clutter the owner asked
   // to get away from, and they are one tab across, not gone.
-  const near  = rows.filter((d) => d.w === 0 && d.r >= -65 && d.t !== 'PERSONAL');
+  const near  = rows.filter((d) => d.w === 0 && dbm(d) >= -65 && d.t !== 'PERSONAL');
 
   const worst = alarm.length ? 'alarm' : wary.length ? 'wary' : 'clear';
   box.className = 'headline ' + worst;
@@ -1087,9 +1105,9 @@ function drawOverview() {
     }
   }
 
-  for (const d of [...alarm, ...wary].sort((a, b) => b.r - a.r)) wrap.append(plainCard(d, true));
+  for (const d of [...alarm, ...wary].sort((a, b) => dbm(b) - dbm(a))) wrap.append(plainCard(d, true));
   if (!alarm.length && !wary.length) {
-    for (const d of near.sort((a, b) => b.r - a.r).slice(0, 5)) wrap.append(plainCard(d, false));
+    for (const d of near.sort((a, b) => dbm(b) - dbm(a)).slice(0, 5)) wrap.append(plainCard(d, false));
   }
 }
 
@@ -1116,7 +1134,7 @@ function plainCard(d, hot) {
   why.className = 'why';
   const bits = [];
   if (p[1]) bits.push(p[1]);
-  bits.push('It is ' + nearness(d.r) + '.');
+  bits.push('It is ' + nearness(dbm(d)) + '.');
   // A maybe must look like a maybe. The robot's own confidence is the honest thing to pass on,
   // and hiding it in the simple view would make the simple view the dishonest one.
   if ((d.c || '').indexOf('LOW') === 0) bits.push('The robot is not certain about this one.');
@@ -1243,7 +1261,7 @@ function netGroup(g, open) {
   s.append(n);
   d.append(s);
 
-  for (const st of g.list.sort((x, y) => y.r - x.r)) {
+  for (const st of g.list.sort((x, y) => dbm(y) - dbm(x))) {
     const el = document.createElement('div');
     el.className = 'dev';
     const left = document.createElement('div');
@@ -1261,8 +1279,8 @@ function netGroup(g, open) {
     el.append(left);
 
     const r = document.createElement('div');
-    r.className = 'devr ' + (st.r >= -65 ? 'near' : st.r < -85 ? 'far' : '');
-    r.textContent = st.r + ' dBm';
+    r.className = 'devr ' + (dbm(st) >= -65 ? 'near' : dbm(st) < -85 ? 'far' : '');
+    r.textContent = dbm(st) + ' dBm';
     el.append(r);
 
     const bHunt = document.createElement('button');
