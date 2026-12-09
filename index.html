@@ -78,6 +78,29 @@
   }
   button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
   button:disabled { opacity: .45; cursor: default; }
+  /* ---- thresholds ----
+     One row per number: name and unit, the box, then what it actually does in a sentence. The
+     sentence is the point -- "alarmRssi -75" means nothing to somebody who did not write it, and
+     these are the six numbers that can quietly stop the robot reacting to anything at all. */
+  .throw { border-top: 1px solid var(--line); padding: 10px 0 2px; }
+  .throw:first-of-type { border-top: 0; }
+  .throw .top { display: flex; gap: 10px; align-items: center; }
+  .throw .nm { font-weight: 600; flex: 1; min-width: 0; }
+  .throw .why { color: var(--dim); font-size: 13px; margin-top: 4px; }
+  .throw .dflt { color: var(--dim); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .throw input {
+    font: inherit; font-variant-numeric: tabular-nums; text-align: right;
+    width: 5.5em; min-height: 44px; padding: 8px 10px;
+    background: var(--bg); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 9px; -webkit-appearance: none;
+  }
+  .throw input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .throw input.bad { border-color: var(--alarm); }
+  .throw select {
+    font: inherit; min-height: 44px; padding: 8px 10px;
+    background: var(--bg); color: var(--ink);
+    border: 1px solid var(--line); border-radius: 9px;
+  }
   .row { display: flex; gap: 8px; flex-wrap: wrap; }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(94px, 1fr)); gap: 10px; }
   .stat .k { color: var(--dim); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
@@ -208,6 +231,10 @@
   </div>
   <div id="support" class="warn" style="margin-top:10px"></div>
   <div id="freshness" class="sub" style="margin:10px 0 0"></div>
+  <!-- Which page this is, and whether it understands the robot it is talking to. Without it, a
+       stale cached page and a current one are indistinguishable from the sofa -- and this page is
+       served from GitHub Pages, where a phone will happily keep an old copy. -->
+  <div id="buildinfo" class="sub" style="margin:6px 0 0;opacity:.65"></div>
 </div>
 
 <!-- "It went quiet. Phones change their ID. A new (iPhone?) turned up at -52 dBm. Follow it?"
@@ -319,6 +346,25 @@
 </div>
 
 <div class="panel">
+  <!-- The six numbers behind every reaction. They were only changeable by rebuilding the firmware
+       until 2026-12-08; set_thresholds answered "not implemented yet". Folded away because they
+       are set once, and because getting them wrong is how the robot goes quiet: the ranges and the
+       defaults come from the robot itself (get_thresholds), never from a copy kept here. -->
+  <details class="grp" id="thrBox" style="border:0">
+    <summary><b>Thresholds</b> <span class="n" id="thrSum">the numbers behind every reaction</span></summary>
+    <div id="thr" style="margin-top:6px"></div>
+    <div class="row" style="margin-top:12px">
+      <button id="btnThrSave">Save changes</button>
+      <button class="ghost" id="btnThrReset">Reset to defaults</button>
+      <button class="ghost" id="btnThrReload">Reload from robot</button>
+    </div>
+    <div class="sub" id="thrNote" style="margin-top:10px">
+      Saved on the robot the moment you press Save, and it says whether the write stuck.
+    </div>
+  </details>
+</div>
+
+<div class="panel">
   <h2>Network map (<span id="netCount">0</span>)</h2>
   <div class="row">
     <button id="btnStations" class="ghost" disabled>Load the map</button>
@@ -387,11 +433,65 @@ const CATEGORIES = [
   ['SAMSUNG_TAG', 10], ['GOOGLE_TAG', 11], ['TILE', 12], ['RING', 13],
   ['DEAUTH', 14], ['EVIL TWIN', 15], ['IBEACON', 16], ['HACKER', 17],
   ['LORAWAN', 18], ['MY ALERT', 19], ['LISTENER', 20], ['CAM VENDOR', 21],
+  // PERSONAL (bit 22) is this project's own addition to the enum, and it was missing from this
+  // list until 2026-12-08 -- so the toggle the firmware promises ("the owner can switch it on from
+  // the page", policy.cpp:101-104) did not exist, and set_category could not reach bit 22 at all
+  // because PROTO_TYPE_MAX was still 21. Everything else here is derived from this array's length,
+  // so "all N on" was also quietly counting 21 of 22.
+  //
+  // It ships OFF, and that is the right default: PERSONAL is by definition somebody's own phone or
+  // earbuds, and the loudest Find My device in all testing was almost certainly the owner's own
+  // AirPods at -46 dBm. Switching it on is a deliberate act, which is why it needs to be possible.
+  ['PERSONAL', 22],
 ];
 
 const $ = (id) => document.getElementById(id);
 const enc = new TextEncoder();
 const dec = new TextDecoder();
+
+// ---- what this page is -------------------------------------------------------------------------
+//
+// PAGE_BUILD is bumped by hand when this file is published. It is here so that "the fix is not
+// working" and "the phone is showing a cached copy of yesterday's page" can be told apart, which
+// over GitHub Pages on iOS is otherwise guesswork.
+//
+// PROTO_EXPECTED is the protocol version this page was written against -- PROTO_VERSION in
+// firmware/robot_buddy/src/link/protocol.h. Every reply carries `v`. A mismatch is reported rather
+// than ignored, because a page silently misreading a newer robot's fields is worse than a warning.
+//
+// The protocol does NOT carry a firmware build string, so this page cannot name the firmware it is
+// talking to. Stated rather than guessed at.
+const PAGE_BUILD     = '2026-12-08b';
+const PROTO_EXPECTED = 1;
+let   protoSeen      = null;
+
+function drawBuildInfo() {
+  const el = $('buildinfo');
+  if (!el) return;
+  let t = 'Page build ' + PAGE_BUILD + ' · written for protocol v' + PROTO_EXPECTED;
+  if (protoSeen !== null) {
+    t += ' · robot reports v' + protoSeen;
+    if (protoSeen !== PROTO_EXPECTED) {
+      t += ' — MISMATCH: some fields may be misread. Check the page is up to date.';
+      el.className = 'sub err';
+    } else {
+      el.className = 'sub';
+      el.style.opacity = '.65';
+    }
+  }
+  el.textContent = t;
+}
+
+// Called from every reply, so the first message establishes compatibility.
+function noteProtoVersion(m) {
+  if (!m || typeof m.v !== 'number' || protoSeen === m.v) return;
+  protoSeen = m.v;
+  if (protoSeen !== PROTO_EXPECTED) {
+    log('protocol mismatch: this page expects v' + PROTO_EXPECTED +
+        ', the robot reports v' + protoSeen, 'err');
+  }
+  drawBuildInfo();
+}
 
 let dev = null, chStat = null, chCmd = null, chEvt = null, chBulk = null;
 let reqId = 1;
@@ -399,7 +499,36 @@ const pending = new Map();      // id -> {resolve, reject, timer}
 let lastSeq = 0;
 
 // Device-list reassembly: chunks arrive on `bulk` between a header and an end marker.
+//
+// REASSEMBLY IS BY CHUNK INDEX, NOT BY ARRIVAL. The first version of this appended every chunk's
+// rows to one array and counted arrivals:
+//
+//     if (Array.isArray(m.d) && bulk) { bulk.rows.push.apply(bulk.rows, m.d); bulk.chunks++; }
+//
+// which had three faults that only a fault-injection test found (web/test/FINDINGS.md):
+//   - a chunk delivered twice added its rows twice, so the list was wrong rather than short;
+//   - it also bumped the arrival count, so a run that duplicated one chunk and dropped another
+//     arrived at the expected total and reported SUCCESS over a hole;
+//   - a late chunk from an abandoned request could land in the next request's list.
+//
+// So: rows are stored per index, completeness is the count of DISTINCT indexes against the end
+// marker's `chunks`, and every chunk is checked against the request id it belongs to.
 let bulk = null;
+
+// THE LAST TRANSFER THAT ACTUALLY COMPLETED, kept so an interrupted one does not destroy it.
+// A privacy tool that blanks its device list because a transfer was cut off is worse than one
+// showing a list it admits is a minute old.
+let lastGood = { devices: null, history: null, stations: null };
+
+// What the device list on screen currently IS. Drives the readout above both views.
+//   'none'         nothing fetched yet
+//   'updating'     a transfer is in flight
+//   'complete'     every chunk the robot said it sent arrived
+//   'incomplete'   chunks were missing; what is shown is short, and says so
+//   'stale'        a complete list, but older than STALE_MS, or the link went away
+//   'disconnected' no link
+let xferState  = 'none';
+let xferDetail = '';
 
 function log(msg, cls) {
   const d = document.createElement('div');
@@ -412,7 +541,15 @@ function log(msg, cls) {
 
 function setConnected(on) {
   linkUp = on;
-  if (!on) lastDevMs = 0;    // a stale list from a dead link must not look fresh
+  if (!on) {
+    lastDevMs = 0;           // a stale list from a dead link must not look fresh
+    // A part-assembled transfer cannot be finished after the link goes, and leaving the state on
+    // 'updating' or 'complete' would both be lies. lastGood is KEPT: it is still the last real
+    // thing the robot said, and drawFreshness labels it as what it is.
+    bulk       = null;
+    xferState  = 'disconnected';
+    xferDetail = '';
+  }
   drawOverview();
   drawFreshness();
   $('dot').className = 'dot' + (on ? ' on' : '');
@@ -434,6 +571,11 @@ function setConnected(on) {
   // link is no reason to make the owner fetch them again to save what they are looking at.
   if (!on && histRows.length === 0) $('btnCsv').disabled = true;
   document.querySelectorAll('#faces button, #cats button').forEach(b => b.disabled = !on);
+  // The threshold boxes stay readable after a disconnect -- the numbers on screen are what the
+  // robot last said -- but nothing can be written without a link.
+  $('btnThrSave').disabled = !on;
+  $('btnThrReset').disabled = !on;
+  $('btnThrReload').disabled = !on;
 }
 
 // ---- status ---------------------------------------------------------------------------------
@@ -603,6 +745,7 @@ function onEvent(e) {
   let m;
   try { m = JSON.parse(dec.decode(e.target.value)); }
   catch (err) { log('unparseable event', 'err'); return; }
+  noteProtoVersion(m);
 
   if ('e' in m) {
     if (!settle(m.id, 'reject', new Error(m.e))) log('error: ' + m.e, 'err');
@@ -651,32 +794,85 @@ function onBulk(e) {
   // have its rows appended to the wrong list.
   const KINDS = ['devices', 'history', 'stations'];
   if (KINDS.indexOf(m.bulk) >= 0 && !m.end) {
-    bulk = { kind: m.bulk, total: m.total, held: m.held, rows: [], chunks: 0, head: m };
+    // A new header abandons whatever was part-assembled. `id` is kept so stray chunks from the
+    // previous request cannot be mistaken for this one's.
+    bulk = { kind: m.bulk, id: m.id, total: m.total, held: m.held,
+             byIndex: new Map(), dupes: 0, strays: 0, head: m };
+    if (m.bulk === 'devices') { xferState = 'updating'; xferDetail = ''; drawFreshness(); }
     return;
   }
 
   if (KINDS.indexOf(m.bulk) >= 0 && m.end) {
-    if (!bulk || bulk.kind !== m.bulk) return;
+    if (!bulk || bulk.kind !== m.bulk || bulk.id !== m.id) return;
     const what = m.bulk === 'history' ? 'history'
                : m.bulk === 'stations' ? 'network map' : 'device list';
-    if (bulk.chunks !== m.chunks) {
-      log(what + ' incomplete: got ' + bulk.chunks + ' of ' + m.chunks + ' chunks', 'warn');
+
+    // Completeness is the number of DISTINCT chunk indexes against what the robot says it sent.
+    // Counting arrivals instead let a duplicate paper over a loss.
+    const got      = bulk.byIndex.size;
+    const expected = (typeof m.chunks === 'number') ? m.chunks : got;
+    const missing  = [];
+    for (let i = 0; i < expected; i++) if (!bulk.byIndex.has(i)) missing.push(i);
+
+    // Rows in index order, so the list does not depend on delivery order.
+    const rows = [];
+    const keys = Array.from(bulk.byIndex.keys()).sort((a, b) => a - b);
+    for (const k of keys) rows.push.apply(rows, bulk.byIndex.get(k));
+
+    if (bulk.dupes)  log(bulk.dupes + ' duplicate chunk(s) ignored in the ' + what, 'warn');
+    if (bulk.strays) log(bulk.strays + ' chunk(s) from another request ignored', 'warn');
+    if (m.skipped)   log(m.skipped + ' row(s) skipped by the robot', 'warn');
+
+    // Three different ways a list can be short, and the user needs to be told which.
+    const shortBy = missing.length;
+    if (shortBy) {
+      log(what + ' incomplete: got ' + got + ' of ' + expected + ' chunks (missing index' +
+          (shortBy > 1 ? 'es ' : ' ') + missing.slice(0, 8).join(', ') +
+          (shortBy > 8 ? ', …' : '') + ')', 'warn');
     }
-    if (m.skipped) log(m.skipped + ' row(s) skipped by the robot', 'warn');
     // The robot could not hand some chunks to the Bluetooth stack even after waiting for a
-    // buffer. The list below is therefore short, and silence here would make a partial list look
+    // buffer. The list is therefore short, and silence here would make a partial list look
     // like the whole one.
     if (m.lost) log(m.lost + ' chunk(s) never left the robot -- ' + what + ' is incomplete', 'err');
-    const rows = bulk.rows;
-    if (m.bulk === 'history')       { histHeld = bulk.held || 0; renderHistory(rows); }
+
+    const complete = !shortBy && !m.lost && m.ok !== 0;
+
+    if (m.bulk === 'devices') {
+      if (complete) {
+        lastGood.devices = { rows: rows, at: Date.now(), total: m.total };
+        xferState  = 'complete';
+        xferDetail = '';
+        renderDevices(rows);
+      } else {
+        // INTERRUPTED TRANSFERS MUST NOT DESTROY THE LAST GOOD SNAPSHOT. Show the short list --
+        // it is still real, and hiding it would hide devices that are genuinely there -- but
+        // label it, and keep the completed snapshot available for the readout above.
+        xferState  = 'incomplete';
+        xferDetail = shortBy ? ('missing ' + shortBy + ' of ' + expected + ' chunks')
+                   : m.lost  ? (m.lost + ' chunk(s) never left the robot')
+                             : 'the robot reported the transfer as not ok';
+        renderDevices(rows);
+      }
+      drawFreshness();
+      drawOverview();
+    }
+    else if (m.bulk === 'history')  { histHeld = bulk.held || 0; renderHistory(rows); }
     else if (m.bulk === 'stations') { renderStations(rows, bulk.head); }
-    else                            { renderDevices(rows); }
+
     settle(m.id, 'resolve', rows);
     bulk = null;
     return;
   }
 
-  if (Array.isArray(m.d) && bulk) { bulk.rows.push.apply(bulk.rows, m.d); bulk.chunks++; }
+  if (Array.isArray(m.d)) {
+    if (!bulk) return;
+    // A chunk whose id does not match the transfer in flight belongs to an abandoned request.
+    if (typeof m.id !== 'undefined' && m.id !== bulk.id) { bulk.strays++; return; }
+    // Index-keyed, so a repeat replaces rather than appends and the unique count cannot grow.
+    const i = (typeof m.i === 'number') ? m.i : bulk.byIndex.size;
+    if (bulk.byIndex.has(i)) { bulk.dupes++; return; }
+    bulk.byIndex.set(i, m.d);
+  }
 }
 
 function onStatusNotify(e) {
@@ -1043,6 +1239,33 @@ function drawOverview() {
     big.textContent = 'Not connected';
     sub.textContent = 'Connect to the robot to see what it can hear.';
     $('plainDoing').textContent = 'Nothing yet.';
+
+    // KEEP THE LAST COMPLETED LIST ON SCREEN, LABELLED.
+    //
+    // This used to blank the view. Losing the link is not evidence that the room emptied, and a
+    // page that throws away the last thing the robot actually said leaves the user with less than
+    // it had a moment ago. So the completed snapshot stays, with a card saying plainly what it is
+    // and that it may no longer be true.
+    if (lastGood.devices && lastGood.devices.rows.length) {
+      const note  = document.createElement('div');
+      note.className = 'pcard wary';
+      const inner = document.createElement('div');
+      inner.className = 'grow';
+      const head = document.createElement('div');
+      head.className = 'what';
+      head.textContent = 'Not connected — showing the last list received';
+      inner.append(head);
+      const why = document.createElement('div');
+      why.className = 'sub';
+      why.textContent = 'Completed ' + agoText(lastGood.devices.at) + '. The robot may have heard ' +
+                        'other devices since, and these may have gone. Reconnect to see what is here now.';
+      inner.append(why);
+      note.append(inner);
+      wrap.append(note);
+
+      const keep = lastGood.devices.rows.filter((d) => d.w === 2 || d.w === 1);
+      for (const d of keep.sort((a, b) => dbm(b) - dbm(a))) wrap.append(plainCard(d, true));
+    }
     return;
   }
 
@@ -1101,7 +1324,56 @@ function drawOverview() {
       sub.textContent = 'Some categories are switched off — see Advanced.';
     } else {
       big.textContent = 'Nothing worth worrying about';
-      sub.textContent = 'Nothing of concern in range.';
+      // NOT "nothing is there". A successful transfer means every chunk the robot sent arrived
+      // over Bluetooth; it says nothing about what the robot HEARD. An advert the radio never
+      // received leaves no trace anywhere -- not in the robot's counters and not here -- and the
+      // radio is shared with Wi-Fi and hops thirteen channels, so gaps are certain. The claim
+      // this view can honestly make is about what was heard, not about what is in the room.
+      sub.textContent = 'Nothing of concern in what the robot has heard so far.';
+    }
+  }
+
+  // AN ALL-CLEAR OVER AN INCOMPLETE LIST IS THE WORST THING THIS PAGE CAN PRINT.
+  //
+  // Everything above reasons from `devRows`, which after a short transfer is a partial list. The
+  // headline would then read "Nothing worth worrying about" above rows that are simply absent --
+  // and on this tab the chunk-loss warning in the Advanced log is invisible. So the state of the
+  // transfer is stated here, in this view, and the all-clear is withdrawn when it is not earned.
+  if (xferState === 'incomplete' || xferState === 'disconnected' ||
+      (lastDevMs && (Date.now() - lastDevMs) > STALE_MS)) {
+    const bad   = xferState === 'incomplete';
+    const gone  = xferState === 'disconnected';
+    const note  = document.createElement('div');
+    note.className = bad ? 'pcard alarm' : 'pcard wary';
+    const inner = document.createElement('div');
+    inner.className = 'grow';
+
+    const head = document.createElement('div');
+    head.className = 'what';
+    head.textContent = bad  ? 'This list is incomplete'
+                     : gone ? 'Not connected — this list is old'
+                            : 'This list is out of date';
+    inner.append(head);
+
+    const why = document.createElement('div');
+    why.className = 'sub';
+    why.textContent = bad
+      ? 'Part of the last update did not arrive (' + xferDetail + '). Devices may be missing ' +
+        'from what you see here. Pull to refresh, or press Refresh in Advanced.'
+      : gone
+      ? 'Showing what the robot last sent, from ' + agoText(lastGood.devices ? lastGood.devices.at : 0) +
+        '. Reconnect to see what is here now.'
+      : 'Last completed update was ' + agoText(lastDevMs) + '. It should refresh by itself.';
+    inner.append(why);
+    note.append(inner);
+    wrap.append(note);
+
+    // And stop the headline claiming an all-clear it cannot support.
+    if (!alarm.length && !wary.length) {
+      box.className = 'headline';
+      big.className = '';
+      big.textContent = bad ? 'Cannot tell right now' : big.textContent;
+      if (bad) sub.textContent = 'The last update was incomplete, so this is not an all-clear.';
     }
   }
 
@@ -1126,7 +1398,14 @@ function plainCard(d, hot) {
   //
   // A label the firmware already bracketed is its own hedge -- "(iPhone?)" means "probably a
   // phone" (ble_kind.h) -- so it is not bracketed again into "((iPhone?))".
-  const v = d.v || '';
+  //
+  // 'vn', NOT 'v'. The field is named vn on the wire because the envelope around every device
+  // object already uses "v" for the protocol version -- see the comment at protocol.cpp:171. This
+  // line read d.v for long enough that the vendor was silently blank on every Overview card since
+  // the card was written, while the terminal row (which uses d.vn) showed it correctly. Nothing
+  // errored; `undefined || ''` is '', and the card just quietly dropped the most useful word on
+  // it. Fixed 2026-12-08.
+  const v = d.vn || '';
   what.textContent = !v ? p[0] : v[0] === '(' ? p[0] + ' ' + v : p[0] + ' (' + v + ')';
   grow.append(what);
 
@@ -1783,34 +2062,88 @@ async function refresh() {
   refreshing = true;
   refreshStartedMs = Date.now();
   try {
+    xferState = 'updating';
+    drawFreshness();
     await send('get_devices');
     lastDevMs = Date.now();
   } catch (err) {
+    // A refusal or a timeout is an incomplete transfer, not a quiet room. Without this the
+    // readout would sit on "Updating…" for ever after a lost end marker.
     log('device list failed: ' + err.message, 'err');
+    xferState  = 'incomplete';
+    xferDetail = err.message;
   } finally {
     refreshing = false;
     drawFreshness();
   }
 }
 
+// THE TRANSFER READOUT. This element sits ABOVE both views, so it is the one place where the
+// state of the data reaches a Simple-tab user.
+//
+// It exists because of a measured gap: with one chunk dropped out of forty, the page logged
+// "device list incomplete: got 39 of 40 chunks" -- correctly -- into #log, which lives inside the
+// Advanced tab. On the Simple tab the count went 40 to 39 with nothing to say the list was short.
+// A privacy tool quietly showing a short list of nearby devices fails at its only job.
+//
+// Five states, deliberately distinct: disconnected, updating, complete, incomplete, stale.
+//
+// AND ONE THING IT MUST NEVER IMPLY. "Complete" here means every chunk the robot said it sent
+// arrived over Bluetooth. It says NOTHING about whether the robot heard everything around it --
+// adverts it never received leave no trace anywhere, on the robot or here. The wording below is
+// about the TRANSFER, never about coverage.
 function drawFreshness() {
   const el = $('freshness');
   if (!el) return;
-  if (!linkUp)   { el.textContent = ''; return; }
-  if (!lastDevMs) { el.textContent = 'Device list not loaded yet.'; return; }
-  const secs = Math.round((Date.now() - lastDevMs) / 1000);
-  const when = secs < 5 ? 'just now' : secs < 60 ? secs + 's ago'
-             : Math.round(secs / 60) + ' min ago';
+
+  if (!linkUp) {
+    el.className = 'sub warn';
+    el.textContent = lastGood.devices
+      ? 'Disconnected. Showing the last list received, from ' + agoText(lastGood.devices.at) +
+        ' — the robot may have seen other devices since.'
+      : 'Disconnected.';
+    return;
+  }
+
+  if (xferState === 'updating') {
+    el.className = 'sub';
+    el.textContent = 'Updating the device list…';
+    return;
+  }
+
+  if (!lastDevMs && xferState === 'none') {
+    el.className = 'sub';
+    el.textContent = 'Device list not loaded yet.';
+    return;
+  }
+
+  if (xferState === 'incomplete') {
+    el.className = 'sub err';
+    el.textContent = 'INCOMPLETE transfer ' + agoText(lastDevMs) + ' — ' + xferDetail +
+                     '. The list below is short. Refresh to try again.';
+    return;
+  }
+
   // Name the reason it is not refreshing. An empty list with no explanation reads as "nothing is
   // out there", which is the one thing this page must never say when it simply stopped asking.
   let why;
-  if (!linkUp)                                              why = ' — not connected.';
-  else if (huntTarget)                                      why = ' — paused while the hunt runs.';
+  if (huntTarget)                                           why = ' — paused while the hunt runs.';
   else if (refreshing)                                      why = ' — waiting for the robot.';
   else if (typeof document.hidden === 'boolean' && document.hidden)
                                                             why = ' — paused while in the background.';
   else                                                      why = '. It refreshes by itself.';
-  el.textContent = 'Device list updated ' + when + why;
+
+  const age   = lastDevMs ? (Date.now() - lastDevMs) : 0;
+  const stale = lastDevMs && age > STALE_MS;
+  el.className = stale ? 'sub warn' : 'sub';
+  el.textContent = (stale ? 'STALE: device list last completed ' : 'Device list updated ') +
+                   agoText(lastDevMs) + why;
+}
+
+function agoText(when) {
+  if (!when) return 'never';
+  const secs = Math.round((Date.now() - when) / 1000);
+  return secs < 5 ? 'just now' : secs < 60 ? secs + 's ago' : Math.round(secs / 60) + ' min ago';
 }
 
 setInterval(() => {
@@ -1883,6 +2216,198 @@ for (const [name, bit] of CATEGORIES) {
   });
   $('cats').append(b);
 }
+
+// ---- thresholds -----------------------------------------------------------------------------
+//
+// The robot owns the values, the defaults AND the valid ranges; get_thresholds sends all four
+// numbers per field. Only the sentences live here, because they are human copy and sending prose
+// over BLE on every settings open would be waste. Nothing in this block hardcodes a limit -- the
+// two bugs fixed on 2026-12-08 were both a second copy of something the firmware already knew.
+//
+// `sel` turns a 0/1/2 field into a dropdown: "1" is not a confidence level anybody can read.
+const THR_FIELDS = [
+  ['alarm', 'Alarm at', 'dBm', null,
+   'At or above this signal, a confident match pulls the alarm face. Towards -30 means it has to ' +
+   'be closer; towards -100 means almost anything counts.'],
+  ['floor', 'Ignore below', 'dBm', null,
+   'Below this signal nothing pulls a face at all. The device is still listed and still logged — ' +
+   'this only governs reactions.'],
+  ['conf', 'Alarm needs', '', [['Low — let guesses through', 0], ['Medium', 1], ['High — only certain matches', 2]],
+   'How sure the robot must be before the alarm face rather than the wary one. Medium is what ' +
+   'keeps the Find My frame every passing iPhone sends off the alarm face.'],
+  ['track', 'Tracker must stay', 'seconds', null,
+   'A tracker has to be in range this long before it is worth a face, because in public they are ' +
+   'everywhere. Known limitation: Find My tags change address every few minutes, so this rule ' +
+   'mostly cannot see them however it is set.'],
+  ['devcool', 'Same device every', 'seconds', null,
+   'Once a device has pulled a face it will not pull another for this long.'],
+  ['alarmcool', 'One alarm every', 'seconds', null,
+   'At most one alarm face in this window, however many devices are shouting at once.'],
+];
+
+// What the robot last told us: { key: [value, default, min, max] }. null until asked.
+let thr = null;
+
+function thrInput(key) { return document.getElementById('thr-' + key); }
+
+function renderThresholds(th) {
+  thr = th;
+  const box = $('thr');
+  box.textContent = '';
+  for (const [key, label, unit, sel, why] of THR_FIELDS) {
+    const spec = th[key];
+    if (!spec) continue;                      // a field this firmware does not send
+    const [val, def, lo, hi] = spec;
+
+    const row = document.createElement('div');
+    row.className = 'throw';
+
+    const top = document.createElement('div');
+    top.className = 'top';
+    const nm = document.createElement('label');
+    nm.className = 'nm';
+    nm.htmlFor = 'thr-' + key;
+    nm.textContent = label + (unit ? ' (' + unit + ')' : '');
+    top.append(nm);
+
+    if (sel) {
+      const s = document.createElement('select');
+      s.id = 'thr-' + key;
+      for (const [text, v] of sel) {
+        const o = document.createElement('option');
+        o.value = String(v);
+        o.textContent = text;
+        s.append(o);
+      }
+      s.value = String(val);
+      top.append(s);
+    } else {
+      const i = document.createElement('input');
+      i.id = 'thr-' + key;
+      i.type = 'number';
+      i.inputMode = 'numeric';
+      i.min = String(lo);
+      i.max = String(hi);
+      i.value = String(val);
+      // Checked as you type as well as on Save, so a refusal is visible before the round trip.
+      i.addEventListener('input', () => {
+        const n = Number(i.value);
+        i.classList.toggle('bad', i.value === '' || !Number.isFinite(n) || n < lo || n > hi);
+      });
+      top.append(i);
+    }
+    row.append(top);
+
+    const d = document.createElement('div');
+    d.className = 'dflt';
+    // The range is the robot's, so it is quoted as such rather than described as a rule of ours.
+    d.textContent = sel ? ('default: ' + (sel.find(o => o[1] === def) || ['?'])[0])
+                        : ('default ' + def + ' · allowed ' + lo + ' to ' + hi);
+    row.append(d);
+
+    const w = document.createElement('div');
+    w.className = 'why';
+    w.textContent = why;
+    row.append(w);
+
+    box.append(row);
+  }
+  $('thrSum').textContent = thrChangedKeys().length
+    ? 'unsaved changes' : 'six numbers, as set on the robot';
+}
+
+// Which fields differ from what the robot last told us. Only these are sent: a set_thresholds with
+// every field would rewrite values the owner never touched.
+function thrChangedKeys() {
+  if (!thr) return [];
+  const out = [];
+  for (const [key] of THR_FIELDS) {
+    const el = thrInput(key);
+    if (!el || !thr[key]) continue;
+    if (Number(el.value) !== Number(thr[key][0])) out.push(key);
+  }
+  return out;
+}
+
+function thrSay(msg, cls) {
+  $('thrNote').textContent = msg;
+  $('thrNote').style.color = cls === 'err' ? 'var(--alarm)'
+                           : cls === 'ok'  ? 'var(--ok)' : 'var(--dim)';
+}
+
+async function loadThresholds() {
+  try {
+    const r = await send('get_thresholds');
+    if (r && r.th) { renderThresholds(r.th); thrSay('As set on the robot now.'); }
+    else thrSay('The robot sent no thresholds.', 'err');
+  } catch (err) {
+    thrSay('Could not read the thresholds: ' + err.message, 'err');
+  }
+}
+
+// Reports what the robot said about the write rather than assuming it worked. "saved" is the
+// robot's own answer after flushing to NVS, and "store" distinguishes a write that is being
+// retried from one that can never happen because the settings store would not open.
+function thrAfterWrite(r, what) {
+  if (!r) { thrSay('No reply.', 'err'); return; }
+  // The reply carries the resulting values as plain numbers. The defaults and ranges do not
+  // change, so they are kept from what get_thresholds already told us and only the value is
+  // replaced -- which is also what makes thrChangedKeys() read as "nothing changed" afterwards.
+  if (thr) {
+    const next = {};
+    for (const key of Object.keys(thr)) {
+      const [val, def, lo, hi] = thr[key];
+      next[key] = [(key in r) ? Number(r[key]) : val, def, lo, hi];
+    }
+    renderThresholds(next);
+  }
+  if (r.saved) thrSay(what + ' — saved on the robot.', 'ok');
+  else if (r.store === 'failed')
+    thrSay(what + ' — live now, but the settings store would not open, so this will NOT survive a ' +
+           'reboot.', 'err');
+  else
+    thrSay(what + ' — live now; the write is being retried.', 'err');
+}
+
+$('btnThrSave').addEventListener('click', async () => {
+  if (!thr) { thrSay('Read the thresholds first.', 'err'); return; }
+  const keys = thrChangedKeys();
+  if (!keys.length) { thrSay('Nothing changed.'); return; }
+  const extra = {};
+  for (const key of keys) {
+    const [, , lo, hi] = thr[key];
+    const n = Number(thrInput(key).value);
+    if (!Number.isFinite(n) || n < lo || n > hi) {
+      thrSay(key + ' must be ' + lo + ' to ' + hi + '.', 'err');
+      return;
+    }
+    extra[key] = n;
+  }
+  try {
+    thrAfterWrite(await send('set_thresholds', extra),
+                  keys.length === 1 ? 'One change' : keys.length + ' changes');
+  } catch (err) {
+    // The robot refuses a bad combination with a sentence naming both numbers; show it as sent.
+    thrSay('Refused: ' + err.message, 'err');
+  }
+});
+
+$('btnThrReset').addEventListener('click', async () => {
+  if (!thr) { thrSay('Read the thresholds first.', 'err'); return; }
+  try {
+    thrAfterWrite(await send('set_thresholds', { defaults: 1 }), 'Back to defaults');
+  } catch (err) {
+    thrSay('Reset refused: ' + err.message, 'err');
+  }
+});
+
+$('btnThrReload').addEventListener('click', loadThresholds);
+
+// Read on first open rather than at connect. The thresholds are opened rarely and every reply
+// makes the robot briefly deaf while it sends, so this stays off the connect path.
+$('thrBox').addEventListener('toggle', () => {
+  if ($('thrBox').open && !thr && chCmd) loadThresholds();
+});
 
 for (const name of FACES) {
   const b = document.createElement('button');
@@ -1999,6 +2524,7 @@ $('btnSyncTime').addEventListener('click', async () => {
 });
 
 renderSound();
+drawBuildInfo();
 
 if (!navigator.bluetooth) {
   $('support').textContent =
